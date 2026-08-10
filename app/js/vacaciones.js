@@ -163,11 +163,100 @@ function _renderVACNueva(c) {
   `;
 }
 
+/** Días de vacaciones para mostrar: entero si es exacto, 2 decimales si no. */
+const _fmtDias = (n) => Number.isInteger(n) ? String(n) : Number(n).toFixed(2);
+
 /**
- * Saldo de vacaciones del CICLO en curso de un trabajador.
+ * Estado de vacaciones de un trabajador, ciclo de aniversario por ciclo.
  *
- * Dos criterios que estaban mal y que aquí quedan unificados con el resto del
- * sistema (calcularFactorIntegracion, propVacDays, la constancia del Art. 81):
+ * POLÍTICA DE ARRASTRE (decisión del usuario, 10-ago-2026): los días devengados
+ * y no gozados de ciclos anteriores NO se borran nunca del sistema. Cada ciclo
+ * cerrado conserva su saldo y se acompaña de sus dos fechas relevantes:
+ *
+ *   · limiteArt81      fin del ciclo + 6 meses. Es el plazo que el Art. 81 LFT
+ *                      le da al PATRÓN para otorgarlas; no es una fecha en la
+ *                      que el derecho del trabajador se extinga.
+ *   · prescribeArt516  limiteArt81 + 1 año. Es cuando prescribe la acción para
+ *                      reclamarlas (Art. 516 LFT, contado desde que la
+ *                      obligación se hizo exigible).
+ *
+ * Los días prescritos se MARCAN pero no se descuentan solos, y por eso no se
+ * suman al disponible aunque siguen visibles: la prescripción es una excepción
+ * que hay que oponer en juicio, no una extinción automática, y la carga de
+ * probar que las vacaciones sí se otorgaron es del patrón (Arts. 784 y 804-805
+ * LFT). Borrarlas del saldo le escondería al patrón su pasivo real.
+ *
+ * Lo gozado descarga el ciclo MÁS ANTIGUO primero (FIFO): es el que la empresa
+ * está obligada a saldar antes y el primero en prescribir. Sin ese criterio,
+ * quien acumuló un año entero y al siguiente se tomó 12 días aparecería con el
+ * ciclo viejo intacto y el nuevo en números rojos.
+ */
+function _ciclosVacaciones(trabajadorId, fechaIngreso, solicitudes, hoy = new Date()) {
+  const ingreso = new Date(String(fechaIngreso).slice(0, 10) + 'T00:00:00');
+  if (isNaN(ingreso)) return null;
+
+  const extra     = prestacionesEmpresa().vacDiasExtra;
+  const cumplidos = fullYears(ingreso, hoy);
+  const ciclos    = [];
+
+  for (let i = 0; i <= cumplidos; i++) {
+    const ini = new Date(ingreso); ini.setFullYear(ingreso.getFullYear() + i);
+    const fin = new Date(ingreso); fin.setFullYear(ingreso.getFullYear() + i + 1); fin.setDate(fin.getDate() - 1);
+    const enCurso  = i === cumplidos;
+    const delCiclo = vacDaysForYear(i + 1, extra);
+    // El ciclo cerrado ya generó todos sus días; el vigente sólo la parte
+    // transcurrida — mismo proporcional que usa el finiquito.
+    const generados = enCurso ? parseFloat(propVacDays(ingreso, hoy, extra).toFixed(2)) : delCiclo;
+
+    const limite = new Date(fin);    limite.setMonth(limite.getMonth() + 6);
+    const presc  = new Date(limite); presc.setFullYear(presc.getFullYear() + 1);
+
+    ciclos.push({
+      anio: i + 1, enCurso, delCiclo, generados, usados: 0, pendiente: 0,
+      desde: isoLocal(ini), hasta: isoLocal(fin),
+      limiteArt81: isoLocal(limite), prescribeArt516: isoLocal(presc),
+      vencidoArt81: !enCurso && hoy > limite,
+      prescrito:    !enCurso && hoy > presc,
+      // Mismo numerador/denominador que usó propVacDays(), para poder explicar
+      // en pantalla exactamente de dónde sale la cifra devengada.
+      transcurridos: enCurso ? Math.min(365, daysBetween(ini, hoy)) : 365,
+    });
+  }
+
+  let porAplicar = (solicitudes || [])
+    .filter(s => s.trabajador_id === trabajadorId && s.estado === 'aprobada' && s.tipo === 'vacacion')
+    .reduce((a, s) => a + (s.dias || 0), 0);
+
+  for (const c of ciclos) {
+    const aplica = Math.min(c.generados, porAplicar);
+    c.usados     = parseFloat(aplica.toFixed(2));
+    c.pendiente  = parseFloat((c.generados - aplica).toFixed(2));
+    porAplicar   = parseFloat((porAplicar - aplica).toFixed(2));
+  }
+
+  const cerrados = ciclos.filter(c => !c.enCurso && c.pendiente > 0);
+  const suma = (arr) => parseFloat(arr.reduce((a, c) => a + c.pendiente, 0).toFixed(2));
+
+  return {
+    ciclos, cumplidos,
+    actual:     ciclos[ciclos.length - 1],
+    pendientes: cerrados,
+    arrastreVigente:   suma(cerrados.filter(c => !c.prescrito)),
+    arrastrePrescrito: suma(cerrados.filter(c =>  c.prescrito)),
+    // Días tomados por encima de todo lo devengado (adelanto por acuerdo).
+    anticipados: porAplicar,
+  };
+}
+
+/**
+ * Saldo de vacaciones de un trabajador: ciclo vigente + arrastre de los
+ * anteriores. Envoltorio de _ciclosVacaciones() que conserva la forma que ya
+ * consumen el selector de "Nueva solicitud", la tabla de Saldos y el módulo de
+ * Bajas.
+ *
+ * Cuatro criterios que estaban mal y que aquí quedan unificados con el resto
+ * del sistema (calcularFactorIntegracion, propVacDays, la constancia del
+ * Art. 81):
  *
  *  · Los días que corresponden son los del año de servicio EN CURSO
  *    (cumplidos + 1), no los del último aniversario ya cumplido. Quien lleva
@@ -175,26 +264,45 @@ function _renderVACNueva(c) {
  *  · Los días gozados se cuentan sobre el año ANIVERSARIO, no sobre el año
  *    calendario: el derecho del Art. 76 LFT nace en cada aniversario de
  *    ingreso, así que mezclar ambos dejaba saldos que no cuadraban en enero.
+ *  · El devengado del ciclo en curso es proporcional a la fecha, no el total
+ *    del periodo. Mostrar los 12 días completos desde el primer día hacía
+ *    creer que un trabajador con dos meses de antigüedad ya tenía el periodo
+ *    entero disponible para tomar o para pagarle. Se usa propVacDays(), el
+ *    mismo proporcional con que Bajas paga las vacaciones del año en curso.
+ *  · El disponible arrastra los ciclos anteriores. Antes el saldo sólo miraba
+ *    el ciclo vigente, así que en cada aniversario caía a 0 aunque el
+ *    trabajador trajera días a favor — y el patrón no veía el pasivo.
+ *
+ * Devuelve, además del detalle por ciclo:
+ *   delCiclo    días que otorga el Art. 76 al completar el ciclo vigente
+ *   devengados  días ya generados del ciclo vigente a la fecha de corte
+ *   saldoCiclo  pendiente del ciclo vigente (devengados − lo que absorbió)
+ *   saldo       lo que puede tomar hoy sin que sean vacaciones anticipadas:
+ *               arrastre todavía exigible + pendiente del ciclo vigente.
+ *               Negativo si se tomaron más días de los devengados.
  */
 function _saldoVacaciones(trabajadorId, fechaIngreso, solicitudes, hoy = new Date()) {
-  const ingreso = new Date(String(fechaIngreso).slice(0, 10) + 'T00:00:00');
-  if (isNaN(ingreso)) return null;
+  const r = _ciclosVacaciones(trabajadorId, fechaIngreso, solicitudes, hoy);
+  if (!r) return null;
+  const a = r.actual;
 
-  const cumplidos = fullYears(ingreso, hoy);
-  const ganados   = vacDaysForYear(cumplidos + 1, prestacionesEmpresa().vacDiasExtra);
-
-  // Ciclo vigente: [ingreso + cumplidos años, ingreso + cumplidos+1 años - 1 día]
-  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-  const cicloIni = new Date(ingreso); cicloIni.setFullYear(ingreso.getFullYear() + cumplidos);
-  const cicloFin = new Date(ingreso); cicloFin.setFullYear(ingreso.getFullYear() + cumplidos + 1); cicloFin.setDate(cicloFin.getDate() - 1);
-  const desde = iso(cicloIni), hasta = iso(cicloFin);
-
-  const usados = (solicitudes || [])
-    .filter(s => s.trabajador_id === trabajadorId && s.estado === 'aprobada' && s.tipo === 'vacacion'
-              && String(s.fecha_inicio).slice(0,10) >= desde && String(s.fecha_inicio).slice(0,10) <= hasta)
-    .reduce((a, s) => a + (s.dias || 0), 0);
-
-  return { cumplidos, anioEnCurso: cumplidos + 1, ganados, usados, saldo: ganados - usados, desde, hasta };
+  return {
+    cumplidos: r.cumplidos,
+    anioEnCurso: a.anio,
+    delCiclo: a.delCiclo,
+    devengados: a.generados,
+    usados: a.usados,
+    saldoCiclo: a.pendiente,
+    desde: a.desde, hasta: a.hasta,
+    transcurridos: a.transcurridos,
+    arrastreVigente:   r.arrastreVigente,
+    arrastrePrescrito: r.arrastrePrescrito,
+    pendientes:  r.pendientes,
+    anticipados: r.anticipados,
+    // Los prescritos NO entran: el patrón puede oponer legítimamente la
+    // prescripción. Se muestran aparte para que sepa que existen.
+    saldo: parseFloat((r.arrastreVigente + a.pendiente - r.anticipados).toFixed(2)),
+  };
 }
 
 function _vacCalcSaldo() {
@@ -204,10 +312,21 @@ function _vacCalcSaldo() {
   if (!opt?.value || !info) return;
   const s = _saldoVacaciones(opt.value, opt.dataset.ingreso, _VAC.solicitudes);
   if (!s) { info.innerHTML = ''; return; }
+  const arrastre = s.arrastreVigente > 0
+    ? ` · Arrastre de ciclos anteriores: <strong title="Días devengados y no gozados de años de servicio ya cumplidos, todavía exigibles">${_fmtDias(s.arrastreVigente)}</strong>`
+    : '';
+  const prescrito = s.arrastrePrescrito > 0
+    ? ` · <span style="color:var(--text-muted);" title="Días de ciclos cuya acción ya prescribió (Art. 516 LFT). Siguen registrados, pero no se suman al disponible.">${_fmtDias(s.arrastrePrescrito)} prescrito(s)</span>`
+    : '';
   info.innerHTML = `Antigüedad: <strong>${s.cumplidos} año${s.cumplidos!==1?'s':''}</strong> `
-    + `(cursa el ${s.anioEnCurso}º) · Días del ciclo ${formatDateShort(s.desde)} – ${formatDateShort(s.hasta)}: `
-    + `<strong>${s.ganados}</strong> · Usados: <strong>${s.usados}</strong> · `
-    + `<strong style="color:${s.saldo<0?'var(--red-warn)':'var(--green-ok)'}">Saldo: ${s.saldo} días</strong>`;
+    + `(cursa el ${s.anioEnCurso}º) · Ciclo ${formatDateShort(s.desde)} – ${formatDateShort(s.hasta)}: `
+    + `<strong>${s.delCiclo}</strong> días al completarlo · `
+    + `Devengados a hoy: <strong title="${s.transcurridos} de 365 días del ciclo × ${s.delCiclo} días">${_fmtDias(s.devengados)}</strong>`
+    + arrastre + prescrito + ` · `
+    + `<strong style="color:${s.saldo<0?'var(--red-warn)':'var(--green-ok)'}">Disponible: ${_fmtDias(s.saldo)} días</strong>`;
+  // La prima vacacional y el aviso de días anticipados dependen del trabajador,
+  // así que hay que recalcular el resumen al cambiar la selección.
+  _vacCalcDias();
 }
 
 function _vacCalcDias() {
@@ -234,10 +353,32 @@ function _vacCalcDias() {
       prima = sd * diasHab * primaPct;
     }
   }
+
+  // Aviso, no bloqueo: la empresa puede adelantar días por acuerdo, pero debe
+  // quedar a la vista que se está disponiendo de días que el trabajador todavía
+  // no devenga. El corte se toma a la fecha de INICIO de la solicitud, no a hoy,
+  // porque es cuando empieza el disfrute. El disponible ya incluye el arrastre
+  // de ciclos anteriores, así que quien trae días a favor no dispara el aviso.
+  let aviso = '';
+  if (tipo === 'vacacion' && _trabSel) {
+    const sal = _saldoVacaciones(_trabSel.id, _trabSel.fecha_ingreso, _VAC.solicitudes, d1);
+    if (sal && diasHab > sal.saldo) {
+      const faltan  = _fmtDias(parseFloat((diasHab - sal.saldo).toFixed(2)));
+      const desglose = sal.arrastreVigente > 0
+        ? `${_fmtDias(sal.arrastreVigente)} de arrastre + ${_fmtDias(sal.saldoCiclo)} devengados del ciclo ${formatDateShort(sal.desde)} – ${formatDateShort(sal.hasta)}`
+        : `devengados de su ciclo ${formatDateShort(sal.desde)} – ${formatDateShort(sal.hasta)}`;
+      aviso = `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--gold-border);font-size:.82rem;color:var(--amber-warn);">
+        Al ${formatDateShort(ini)} tiene <strong>${_fmtDias(sal.saldo)}</strong> día(s) disponibles (${desglose}).
+        Los <strong>${faltan}</strong> día(s) restantes serían vacaciones anticipadas.
+      </div>`;
+    }
+  }
+
   wrap.innerHTML = `
     <div style="background:var(--gold-dim);border:1px solid var(--gold-border);border-radius:var(--radius-md);padding:12px 16px;font-size:.88rem;">
       <strong>Días hábiles: ${diasHab}</strong>
       ${prima > 0 ? ` &nbsp;·&nbsp; Prima vacacional (${(primaPct*100).toFixed(0)}%): <strong style="color:var(--green-ok)">${fmt(prima)}</strong>` : ''}
+      ${aviso}
     </div>
   `;
 }
@@ -382,6 +523,10 @@ async function generarConstanciaVacaciones(solicitudId) {
     const iso = isoLocal;
 
     const diasCorresponden = vacDaysForYear(antiguedadAnios, prest.vacDiasExtra);
+    // Devengado al inicio del disfrute — mismo proporcional que la pestaña de
+    // Saldos y que el finiquito. Se imprime junto al total del periodo para que
+    // la constancia no contradiga el saldo que ve el patrón en pantalla.
+    const diasDevengados = parseFloat(propVacDays(ingreso, inicioSol, prest.vacDiasExtra).toFixed(2));
 
     const { data: solsVigencia, error } = await _sbV().from('vacaciones')
       .select('dias')
@@ -395,7 +540,7 @@ async function generarConstanciaVacaciones(solicitudId) {
     const saldo = Math.max(0, diasCorresponden - diasGozados);
 
     generateConstanciaVacacionesPDF(CTX.empresa, trab, {
-      solicitud: s, antiguedadAnios, diasCorresponden, diasGozados, saldo,
+      solicitud: s, antiguedadAnios, diasCorresponden, diasDevengados, diasGozados, saldo,
       vigenciaIni: iso(vigenciaIni), vigenciaFin: iso(vigenciaFin),
     });
   } catch(e) { alert('No se pudo generar la constancia: ' + e.message); }
@@ -411,6 +556,80 @@ async function eliminarVAC(id) {
   } catch(e) { alert('Error: ' + e.message); }
 }
 
+/** Etiqueta del estado de un ciclo cerrado con días pendientes. */
+function _badgeCicloVAC(p) {
+  const base = 'border-radius:100px;padding:2px 10px;font-size:.75rem;font-weight:700;';
+  if (p.prescrito) {
+    return `<span title="La acción para reclamarlos prescribió (Art. 516 LFT). Siguen registrados porque la prescripción es una excepción que se opone en juicio, no una extinción automática." style="background:rgba(120,120,120,.15);color:var(--text-muted);border:1px solid rgba(120,120,120,.3);${base}">Prescrito</span>`;
+  }
+  if (p.vencidoArt81) {
+    return `<span title="Ya pasó el plazo de 6 meses que el Art. 81 LFT da al patrón para otorgarlas. El derecho sigue vigente y es exigible." style="background:rgba(217,138,43,.15);color:var(--amber-warn);border:1px solid rgba(217,138,43,.3);${base}">Fuera del plazo Art. 81</span>`;
+  }
+  return `<span style="background:rgba(39,174,96,.15);color:var(--green-ok);border:1px solid rgba(39,174,96,.3);${base}">En plazo</span>`;
+}
+
+/** Celda de arrastre: días exigibles y, aparte y en gris, los ya prescritos. */
+function _celdaArrastreVAC(s) {
+  if (!s.arrastreVigente && !s.arrastrePrescrito) return '<span style="color:var(--text-muted);">—</span>';
+  const partes = [];
+  if (s.arrastreVigente > 0) {
+    partes.push(`<strong title="Días devengados y no gozados de ciclos ya cumplidos, todavía exigibles">${_fmtDias(s.arrastreVigente)}</strong>`);
+  }
+  if (s.arrastrePrescrito > 0) {
+    partes.push(`<span style="color:var(--text-muted);font-size:.78rem;" title="Días de ciclos cuya acción ya prescribió (Art. 516 LFT). No se suman al disponible.">+${_fmtDias(s.arrastrePrescrito)} prescrito(s)</span>`);
+  }
+  return partes.join(' ');
+}
+
+function toggleDetalleVAC(i) {
+  const tr = document.getElementById(`vac-det-${i}`);
+  if (tr) tr.style.display = tr.style.display === 'none' ? '' : 'none';
+}
+
+function _filaSaldoVAC(r, i) {
+  const s = r.s;
+  const color = s.saldo < 0 ? 'var(--red-warn)' : s.saldo === 0 ? 'var(--text-muted)' : 'var(--green-ok)';
+
+  const detalle = !s.pendientes.length ? '' : `
+    <tr id="vac-det-${i}" style="display:none;">
+      <td colspan="9" style="background:var(--gold-dim);padding:12px 16px;">
+        <div style="font-size:.8rem;font-weight:700;margin-bottom:8px;">Ciclos cerrados con días pendientes</div>
+        <table class="data-table" style="margin:0;">
+          <thead><tr>
+            <th>Año de servicio</th><th>Periodo</th><th>Pendientes</th>
+            <th title="Fin del ciclo + 6 meses (Art. 81 LFT)">Límite para otorgarlas</th>
+            <th title="Límite del Art. 81 + 1 año (Art. 516 LFT)">Prescribe</th>
+            <th>Estado</th>
+          </tr></thead>
+          <tbody>
+            ${s.pendientes.map(p => `
+              <tr>
+                <td>${p.anio}º</td>
+                <td style="font-size:.8rem;color:var(--text-muted);">${formatDateShort(p.desde)} – ${formatDateShort(p.hasta)}</td>
+                <td><strong>${_fmtDias(p.pendiente)}</strong> de ${p.delCiclo}</td>
+                <td style="font-size:.82rem;">${formatDateShort(p.limiteArt81)}</td>
+                <td style="font-size:.82rem;">${formatDateShort(p.prescribeArt516)}</td>
+                <td>${_badgeCicloVAC(p)}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </td>
+    </tr>`;
+
+  return `
+    <tr>
+      <td><strong>${escapeHtml(r.nombre)}</strong></td>
+      <td>${formatDateShort(r.fecha_ingreso)}</td>
+      <td>${s.cumplidos} año${s.cumplidos!==1?'s':''} <span style="color:var(--text-muted);font-size:.78rem;">(cursa el ${s.anioEnCurso}º)</span></td>
+      <td style="font-size:.8rem;color:var(--text-muted);">${formatDateShort(s.desde)} – ${formatDateShort(s.hasta)}</td>
+      <td style="color:var(--text-muted);" title="Total que corresponde al completar el ciclo (Art. 76 LFT)">${s.delCiclo}</td>
+      <td title="${s.transcurridos} de 365 días transcurridos del ciclo × ${s.delCiclo} días">${_fmtDias(s.devengados)}</td>
+      <td>${_celdaArrastreVAC(s)}</td>
+      <td><strong style="color:${color}">${_fmtDias(s.saldo)}</strong>${s.anticipados > 0 ? `<div style="font-size:.72rem;color:var(--red-warn);">${_fmtDias(s.anticipados)} anticipado(s)</div>` : ''}</td>
+      <td>${s.pendientes.length ? `<button class="btn-secondary btn-sm" onclick="toggleDetalleVAC(${i})">Detalle</button>` : ''}</td>
+    </tr>${detalle}`;
+}
+
 function _renderVACSaldos(c) {
   const vacExtra = prestacionesEmpresa().vacDiasExtra;
   const rows = _VAC.trabajadores
@@ -420,25 +639,20 @@ function _renderVACSaldos(c) {
   c.innerHTML = `
     <div class="table-wrap">
       <table class="data-table">
-        <thead><tr><th>Trabajador</th><th>Ingreso</th><th>Antigüedad</th><th>Ciclo vigente</th><th>Días del ciclo</th><th>Días usados</th><th>Saldo</th></tr></thead>
+        <thead><tr>
+          <th>Trabajador</th><th>Ingreso</th><th>Antigüedad</th><th>Ciclo vigente</th>
+          <th>Días del ciclo</th><th>Devengados a hoy</th><th>Arrastre</th><th>Disponible</th><th></th>
+        </tr></thead>
         <tbody>
-          ${rows.map(r => `
-            <tr>
-              <td><strong>${escapeHtml(r.nombre)}</strong></td>
-              <td>${formatDateShort(r.fecha_ingreso)}</td>
-              <td>${r.s.cumplidos} año${r.s.cumplidos!==1?'s':''} <span style="color:var(--text-muted);font-size:.78rem;">(cursa el ${r.s.anioEnCurso}º)</span></td>
-              <td style="font-size:.8rem;color:var(--text-muted);">${formatDateShort(r.s.desde)} – ${formatDateShort(r.s.hasta)}</td>
-              <td>${r.s.ganados}</td>
-              <td>${r.s.usados}</td>
-              <td><strong style="color:${r.s.saldo<0?'var(--red-warn)':r.s.saldo===0?'var(--text-muted)':'var(--green-ok)'}">${r.s.saldo}</strong></td>
-            </tr>
-          `).join('')}
+          ${rows.map((r, i) => _filaSaldoVAC(r, i)).join('')}
         </tbody>
       </table>
     </div>
-    <div style="margin-top:10px;font-size:.78rem;color:var(--text-muted);">
-      * Días del Art. 76 LFT que corresponden al año de servicio <strong>en curso</strong>${vacExtra > 0 ? ' + ' + vacExtra + ' día(s) adicionales otorgados por la empresa' : ''}.
-      El derecho nace en cada aniversario de ingreso, por eso el ciclo y los días usados se miden por aniversario y no por año calendario.
+    <div style="margin-top:10px;font-size:.78rem;color:var(--text-muted);line-height:1.6;">
+      <strong>Días del ciclo:</strong> los que otorga el Art. 76 LFT por el año de servicio <strong>en curso</strong>${vacExtra > 0 ? ' + ' + vacExtra + ' día(s) adicionales otorgados por la empresa' : ''}, exigibles al cumplirse el aniversario.<br>
+      <strong>Devengados a hoy:</strong> la parte proporcional ya generada según los días transcurridos del ciclo — es el mismo criterio con que se pagan las vacaciones del año en curso en un finiquito.<br>
+      <strong>Arrastre:</strong> días devengados y no gozados de ciclos ya cumplidos. <strong>No caducan</strong>: el plazo de 6 meses del Art. 81 LFT es el que tiene el patrón para otorgarlas, no una fecha en que el derecho se extinga. Los días cuya acción ya prescribió (Art. 516 LFT) se marcan aparte y no se suman al disponible, pero se conservan a la vista: la prescripción es una excepción que se opone en juicio, y la carga de probar que las vacaciones se otorgaron es del patrón (Arts. 784 y 804-805 LFT).<br>
+      <strong>Disponible:</strong> arrastre exigible + devengado del ciclo vigente. Lo gozado descuenta primero los ciclos más antiguos, que son los que la empresa debe saldar antes.
     </div>
   `;
 }

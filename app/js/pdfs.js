@@ -2808,8 +2808,8 @@ function generateActaPDF(acta, empresa, trab, sucursal = null, opts = {}) {
 // ═══════════════════════════════════════════════════════════════════════════
 //  CONSTANCIA DE VACACIONES (Art. 81 LFT)
 //  Entrada: generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal)
-//  datos = { solicitud, antiguedadAnios, diasCorresponden, diasGozados,
-//            saldo, vigenciaIni, vigenciaFin } — ver vacaciones.js
+//  datos = { solicitud, antiguedadAnios, diasCorresponden, diasDevengados,
+//            diasGozados, saldo, vigenciaIni, vigenciaFin } — ver vacaciones.js
 // ═══════════════════════════════════════════════════════════════════════════
 function generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal = null) {
   empresa = resolveUbicacion(empresa, sucursal);
@@ -2848,8 +2848,10 @@ function generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal = null) 
       ['Antiguedad', `${datos.antiguedadAnios}° año de servicio`],
       ['Vigencia de este periodo', `${npDate(datos.vigenciaIni + 'T00:00:00')} al ${npDate(datos.vigenciaFin + 'T00:00:00')}`],
       ['Días que corresponden (Art. 76 LFT)', `${datos.diasCorresponden} dias`],
+      datos.diasDevengados != null &&
+        ['Días devengados al inicio del disfrute', `${datos.diasDevengados} dias (proporcional al tiempo transcurrido del periodo)`],
       ['Días gozados en este periodo', `${datos.diasGozados} dias`],
-      ['Saldo pendiente', `${datos.saldo} dias`],
+      ['Saldo del periodo', `${datos.saldo} dias`],
       ['Fechas de este disfrute', `${npDate(s.fecha_inicio + 'T00:00:00')} al ${npDate(s.fecha_fin + 'T00:00:00')} (${s.dias} días habiles)`],
       parseFloat(s.prima_vacacional || 0) > 0 && ['Prima vacacional (Art. 80 LFT, min. 25%)', fmt(s.prima_vacacional)],
     ].filter(Boolean),

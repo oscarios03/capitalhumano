@@ -103,6 +103,7 @@ async function renderBajas(preselId) {
           <div class="form-group" id="baja-vac-pend-group" style="display:none;">
             <label class="form-label" for="baja-vac-pend">Días de vacaciones pendientes (años anteriores)</label>
             <input id="baja-vac-pend" type="number" class="form-input" placeholder="0" min="0" value="0" />
+            <div class="helper-text" id="baja-vac-arrastre-nota"></div>
           </div>
           <div class="form-group" id="baja-ag-group" style="display:none;">
             <label class="form-label" style="display:flex;align-items:center;gap:10px;cursor:pointer;margin-top:4px;">
@@ -232,7 +233,10 @@ async function renderBajas(preselId) {
 
     window._trabListBajas = trabajadores;
     actualizarTipoBaja();
-    if (preselId) precargarDatosBaja();
+    // Se espera a propósito: la precarga es asíncrona (consulta el arrastre de
+    // vacaciones) y _aplicarFormBaja() de más abajo debe poder sobrescribirla
+    // con lo que el usuario ya había capturado antes de ir a la propuesta.
+    if (preselId) await precargarDatosBaja();
 
     document.getElementById('baja-fecha').addEventListener('change', function() {
       const d = new Date(this.value + 'T00:00:00');
@@ -262,6 +266,7 @@ async function precargarDatosBaja() {
   }
 
   _avisarBorradorPropuesta(id);
+  await _precargarArrastreVacaciones(trab);
 
   // Resguardos pendientes de devolución (migración 20)
   const warnEl = eid('baja-resguardos-warning');
@@ -282,6 +287,62 @@ async function precargarDatosBaja() {
       warnEl.style.display = 'none';
       warnEl.innerHTML = '';
     }
+  }
+}
+
+/**
+ * Precarga los días de vacaciones de ciclos anteriores que el trabajador trae
+ * a favor, en vez de exigir que se recapturen a mano.
+ *
+ * Se usa el ARRASTRE EXIGIBLE (`arrastreVigente` de _saldoVacaciones), no el
+ * total: los días de ciclos ya prescritos (Art. 516 LFT) existen y se ven en el
+ * módulo de Vacaciones, pero proponerlos aquí como parte del finiquito sería
+ * cargarle al patrón un pago que puede legítimamente no hacer. Si quiere
+ * pagarlos igual, el campo es editable.
+ *
+ * Editable a propósito: el sistema sólo conoce las solicitudes registradas, y
+ * puede haber días conciliados o pagados fuera de la plataforma. Se precarga
+ * la propuesta; la decisión sigue siendo del usuario.
+ */
+async function _precargarArrastreVacaciones(trab) {
+  const grupo = eid('baja-vac-pend-group');
+  const campo = eid('baja-vac-pend');
+  const chk   = eid('baja-vac-gozadas');
+  const nota  = eid('baja-vac-arrastre-nota');
+  if (!grupo || !campo || !chk || typeof _saldoVacaciones !== 'function') return;
+  if (nota) nota.innerHTML = '';
+
+  let sols = [];
+  try {
+    const { data, error } = await window.supabase.from('vacaciones')
+      .select('trabajador_id,tipo,estado,dias,fecha_inicio')
+      .eq('empresa_id', CTX.empresa.id)
+      .eq('trabajador_id', trab.id);
+    if (error) throw error;
+    sols = data || [];
+  } catch (e) {
+    // Sin el histórico no se puede proponer nada: se deja el campo como estaba
+    // para que el usuario lo capture a mano, que es el comportamiento previo.
+    console.warn('No se pudo calcular el arrastre de vacaciones:', e.message);
+    return;
+  }
+
+  const s = _saldoVacaciones(trab.id, trab.fecha_ingreso, sols);
+  if (!s || s.arrastreVigente <= 0) return;
+
+  chk.checked = false;
+  grupo.style.display = '';
+  campo.value = s.arrastreVigente;
+
+  if (nota) {
+    const detalle = s.pendientes
+      .filter(p => !p.prescrito)
+      .map(p => `${_fmtDias(p.pendiente)} del ${p.anio}º año (${formatDateShort(p.desde)} – ${formatDateShort(p.hasta)})`)
+      .join('; ');
+    const prescritos = s.arrastrePrescrito > 0
+      ? ` Hay además ${_fmtDias(s.arrastrePrescrito)} día(s) de ciclos ya prescritos (Art. 516 LFT) que no se incluyeron; agrégalos si decides pagarlos.`
+      : '';
+    nota.innerHTML = `Precargado del módulo de Vacaciones: ${escapeHtml(detalle)}.${prescritos} Ajústalo si se pagaron o conciliaron fuera del sistema.`;
   }
 }
 
@@ -441,7 +502,9 @@ function _paramsDesdeForm() {
       // prima de antigüedad sólo aplica en la renuncia; en despido o
       // rescisión procede sin importar los años de servicio.
       motivo:               tipo,
-      vacacionesPendientes: vacGozadas ? 0 : (parseInt(eid('baja-vac-pend')?.value) || 0),
+      // parseFloat y no parseInt: el arrastre precargado puede traer fracción
+      // si la empresa otorga días adicionales, y truncar aquí sería pagar de menos.
+      vacacionesPendientes: vacGozadas ? 0 : (parseFloat(eid('baja-vac-pend')?.value) || 0),
       aguinaldoPagado:      eid('baja-ag-pagado')?.checked || false,
       baseDias:             eid('baja-grat-base')?.value || 'sdi',
       modo:                 eid('baja-grat-modo')?.value || 'suma',
