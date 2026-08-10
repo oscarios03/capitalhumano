@@ -528,19 +528,34 @@ async function generarConstanciaVacaciones(solicitudId) {
     // la constancia no contradiga el saldo que ve el patrón en pantalla.
     const diasDevengados = parseFloat(propVacDays(ingreso, inicioSol, prest.vacDiasExtra).toFixed(2));
 
-    const { data: solsVigencia, error } = await _sbV().from('vacaciones')
-      .select('dias')
+    // Se trae el histórico COMPLETO de solicitudes aprobadas, no sólo las del
+    // ciclo en foco: el bloque de arrastre necesita repartir los días gozados
+    // con el mismo criterio FIFO de la pestaña de Saldos. `diasGozados` se
+    // sigue calculando únicamente sobre la vigencia de este periodo, que es lo
+    // que el Art. 81 pide hacer constar.
+    const { data: sols, error } = await _sbV().from('vacaciones')
+      .select('trabajador_id,tipo,estado,dias,fecha_inicio')
       .eq('trabajador_id', trab.id)
       .eq('tipo', 'vacacion')
-      .eq('estado', 'aprobada')
-      .gte('fecha_inicio', iso(vigenciaIni))
-      .lte('fecha_inicio', iso(vigenciaFin));
+      .eq('estado', 'aprobada');
     if (error) throw error;
-    const diasGozados = (solsVigencia || []).reduce((acc, x) => acc + (parseInt(x.dias) || 0), 0);
+
+    const desdeIso = iso(vigenciaIni), hastaIso = iso(vigenciaFin);
+    const diasGozados = (sols || [])
+      .filter(x => String(x.fecha_inicio).slice(0,10) >= desdeIso
+                && String(x.fecha_inicio).slice(0,10) <= hastaIso)
+      .reduce((acc, x) => acc + (parseInt(x.dias) || 0), 0);
     const saldo = Math.max(0, diasCorresponden - diasGozados);
 
+    // Arrastre al INICIO DEL DISFRUTE (mismo corte que diasDevengados), no a
+    // hoy: la constancia documenta el estado en que el trabajador salió.
+    const sal = _saldoVacaciones(trab.id, trab.fecha_ingreso, sols, inicioSol);
+    const arrastre = sal && (sal.arrastreVigente > 0 || sal.arrastrePrescrito > 0)
+      ? { vigente: sal.arrastreVigente, prescrito: sal.arrastrePrescrito, ciclos: sal.pendientes }
+      : null;
+
     generateConstanciaVacacionesPDF(CTX.empresa, trab, {
-      solicitud: s, antiguedadAnios, diasCorresponden, diasDevengados, diasGozados, saldo,
+      solicitud: s, antiguedadAnios, diasCorresponden, diasDevengados, diasGozados, saldo, arrastre,
       vigenciaIni: iso(vigenciaIni), vigenciaFin: iso(vigenciaFin),
     });
   } catch(e) { alert('No se pudo generar la constancia: ' + e.message); }

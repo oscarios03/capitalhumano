@@ -2809,7 +2809,10 @@ function generateActaPDF(acta, empresa, trab, sucursal = null, opts = {}) {
 //  CONSTANCIA DE VACACIONES (Art. 81 LFT)
 //  Entrada: generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal)
 //  datos = { solicitud, antiguedadAnios, diasCorresponden, diasDevengados,
-//            diasGozados, saldo, vigenciaIni, vigenciaFin } — ver vacaciones.js
+//            diasGozados, saldo, vigenciaIni, vigenciaFin,
+//            arrastre } — ver vacaciones.js
+//  arrastre = { vigente, prescrito, ciclos[] } | null — opcional; si viene, se
+//  imprime el bloque de días pendientes de ciclos anteriores.
 // ═══════════════════════════════════════════════════════════════════════════
 function generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal = null) {
   empresa = resolveUbicacion(empresa, sucursal);
@@ -2848,23 +2851,78 @@ function generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal = null) 
       ['Antiguedad', `${datos.antiguedadAnios}° año de servicio`],
       ['Vigencia de este periodo', `${npDate(datos.vigenciaIni + 'T00:00:00')} al ${npDate(datos.vigenciaFin + 'T00:00:00')}`],
       ['Días que corresponden (Art. 76 LFT)', `${datos.diasCorresponden} dias`],
+      // Etiqueta y valor cortos a propósito: con el texto largo esta fila
+      // ocupaba dos renglones y empujaba las firmas a una segunda hoja.
       datos.diasDevengados != null &&
-        ['Días devengados al inicio del disfrute', `${datos.diasDevengados} dias (proporcional al tiempo transcurrido del periodo)`],
+        ['Días devengados al inicio', `${datos.diasDevengados} dias (proporcional)`],
       ['Días gozados en este periodo', `${datos.diasGozados} dias`],
       ['Saldo del periodo', `${datos.saldo} dias`],
       ['Fechas de este disfrute', `${npDate(s.fecha_inicio + 'T00:00:00')} al ${npDate(s.fecha_fin + 'T00:00:00')} (${s.dias} días habiles)`],
       parseFloat(s.prima_vacacional || 0) > 0 && ['Prima vacacional (Art. 80 LFT, min. 25%)', fmt(s.prima_vacacional)],
     ].filter(Boolean),
-    styles:{ fontSize:8.5, cellPadding:3, textColor:[40,40,40] },
+    // cellPadding 2.3 y no 3: con la fila de días devengados la tabla creció y
+    // empujaba las firmas a una segunda hoja, dejándola sólo con las rúbricas.
+    styles:{ fontSize:8.5, cellPadding:2.3, textColor:[40,40,40] },
     alternateRowStyles:{ fillColor:[248,248,252] },
     columnStyles:{ 0:{ fontStyle:'bold', cellWidth:75 } },
     theme:'grid'
   });
-  y = doc.lastAutoTable.finalY + 10;
+  y = doc.lastAutoTable.finalY + 8;
 
+  // El texto operativo del Art. 81 va inmediatamente después del periodo en
+  // foco, antes del anexo: es lo que la constancia declara, y así la página 1
+  // se sostiene sola aunque el anexo se vaya a la siguiente hoja.
   doc.setFont('Roboto','normal'); doc.setFontSize(9.5); doc.setTextColor(30,30,30);
   const texto = `Por medio de la presente, ${empresa.nombre} hace constar al C. ${trab.nombre} su antigüedad y, de acuerdo con ella, el periodo de vacaciones que le corresponde conforme al artículo 76 de la Ley Federal del Trabajo, así como la fecha en que deberá disfrutarlo.`;
   const tl = doc.splitTextToSize(texto, tw); doc.text(tl, ml, y); y += tl.length * 5.2 + 14;
+
+  // Anexo de arrastre. Va SEPARADO del periodo en foco a propósito: el Art. 81
+  // pide constancia del periodo que corresponde por la antigüedad, y eso es la
+  // tabla de arriba. Esto la complementa dejando por escrito —y firmado por el
+  // trabajador— cuántos días de ciclos anteriores se le reconocían a esta
+  // fecha, que es justo lo que el patrón necesita poder probar después
+  // (Arts. 784 y 804-805 LFT).
+  const arr = datos.arrastre;
+  if (arr && (arr.vigente > 0 || arr.prescrito > 0)) {
+    // Si el anexo NO cabe junto con las firmas, se salta de página entero en
+    // vez de partirse: así la última hoja nunca queda sólo con las rúbricas,
+    // que en un documento firmado es justo lo que no se quiere.
+    const filas    = (arr.ciclos || []).length + 1 + (arr.prescrito > 0 ? 2 : 1);
+    const altoAnexo = 6 + filas * 6.6 + 14;
+    if (y + altoAnexo + 60 > ph - 20) { doc.addPage(); y = 25; }
+    doc.setFont('Roboto','bold'); doc.setFontSize(8.5); doc.setTextColor(50,50,50);
+    doc.text('DÍAS PENDIENTES DE CICLOS ANTERIORES', ml, y); y += 6;
+
+    const pie = [['', 'Total exigible', `${arr.vigente} dias`, '', '']];
+    if (arr.prescrito > 0) pie.push(['', 'Prescrito (Art. 516)', `${arr.prescrito} dias`, '', '']);
+
+    doc.autoTable({
+      startY: y, margin:{ left:ml, right:mr },
+      head: [['Año', 'Periodo', 'Pendientes', 'Limite Art. 81', 'Prescribe Art. 516']],
+      body: (arr.ciclos || []).map(c => [
+        `${c.anio}°`,
+        `${npDate(c.desde + 'T00:00:00')} al ${npDate(c.hasta + 'T00:00:00')}`,
+        `${c.pendiente} dias`,
+        npDate(c.limiteArt81 + 'T00:00:00'),
+        npDate(c.prescribeArt516 + 'T00:00:00') + (c.prescrito ? ' (prescrito)' : ''),
+      ]),
+      foot: pie,
+      // Compacto a propósito: este bloque es un anexo al periodo en foco y no
+      // debe empujar las firmas a una hoja aparte, que dejaría una página de
+      // firmas huérfana en un documento que se firma.
+      styles:{ fontSize:7.5, cellPadding:1.9, textColor:[40,40,40] },
+      headStyles:{ fillColor:[15,36,56], textColor:[255,255,255], fontSize:7.5 },
+      footStyles:{ fillColor:[240,240,245], textColor:[40,40,40], fontStyle:'bold', fontSize:7.5 },
+      alternateRowStyles:{ fillColor:[248,248,252] },
+      columnStyles:{ 0:{ cellWidth:10 }, 2:{ fontStyle:'bold' } },
+      theme:'grid'
+    });
+    y = doc.lastAutoTable.finalY + 5;
+
+    doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(90,90,90);
+    const nota = `El limite del Art. 81 LFT es la fecha en que el patrón debe haber otorgado las vacaciones del ciclo; no extingue el derecho.${arr.prescrito > 0 ? ' Los dias prescritos se hacen constar para dejar registro completo, sin que implique reconocimiento de adeudo.' : ''}`;
+    const nl = doc.splitTextToSize(nota, tw); doc.text(nl, ml, y); y += nl.length * 3.6 + 6;
+  }
 
   if (y + 60 > ph - 20) { doc.addPage(); y = 25; }
   y = pdfSignatures(doc, `${empresa.nombre}${empresa.representante ? '\n' + empresa.representante : ''}`, `${trab.nombre}\n${trab.puesto||''}`, y, ml, mr);
