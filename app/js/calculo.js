@@ -31,13 +31,24 @@ const DIAS_20_POR_ANIO = 20;  // Art. 50 fracc. II LFT — cuando el patrón se 
  */
 const FALTAS_CAUSAL_47X = 4;
 
+// Art. 76 LFT (reforma "Vacaciones Dignas", DOF 27-12-2022, vigente 01-01-2023):
+// 12 días el primer año y +2 por cada año subsecuente HASTA LLEGAR A VEINTE
+// (año 5); "a partir del sexto año, el período aumentará en dos días por cada
+// cinco de servicios". Es decir, el año 6 ya son 22 — no 20.
+//
+// ⚠️ Esta tabla venía corrida un escalón desde el commit inicial: tenía
+// {5-9: 20}, {10-14: 22}, … de modo que a partir del SEXTO año se otorgaban 2
+// días MENOS de los que da la ley, y el desfase se repetía en cada tramo. No
+// era sólo un tema de vacaciones: los días entran al factor de integración,
+// así que también deprimían el SDI, el SBC reportado al IMSS, la prima
+// vacacional y los finiquitos.
 const VACATION_TABLE = [
   { from:1,  to:1,  days:12 }, { from:2,  to:2,  days:14 },
   { from:3,  to:3,  days:16 }, { from:4,  to:4,  days:18 },
-  { from:5,  to:9,  days:20 }, { from:10, to:14, days:22 },
-  { from:15, to:19, days:24 }, { from:20, to:24, days:26 },
-  { from:25, to:29, days:28 }, { from:30, to:34, days:30 },
-  { from:35, to:39, days:32 },
+  { from:5,  to:5,  days:20 }, { from:6,  to:10, days:22 },
+  { from:11, to:15, days:24 }, { from:16, to:20, days:26 },
+  { from:21, to:25, days:28 }, { from:26, to:30, days:30 },
+  { from:31, to:35, days:32 },
 ];
 
 // ─── ART. 47 LFT — TEXTO LITERAL DE LAS FRACCIONES ───────────────────────────
@@ -346,16 +357,16 @@ function fracYears(start, end) { return Math.max(0, daysBetween(start, end) / 36
 
 /**
  * Días de vacaciones del año de antigüedad indicado (Art. 76 LFT, reforma
- * 2023). A partir del sexto año la tabla sube 2 días por cada 5 de servicio,
- * y la fórmula de continuación tiene que empalmar con el último renglón:
- * año 39 → 32 días, año 40 → 34 (no 36). La versión anterior arrancaba
- * corrida un escalón y regalaba 2 días de más de por vida a partir del año
- * 40, lo que además inflaba el factor de integración y el SBC.
+ * 2023). La fórmula de continuación cubre los años posteriores al último
+ * renglón de la tabla y tiene que empalmar con él: año 35 → 32 días,
+ * año 36 → 34. Es la misma regla de la tabla escrita como fórmula, así que
+ * daría el mismo resultado desde el año 5; la tabla se conserva porque es lo
+ * que se coteja contra el texto publicado por la STPS.
  */
 function vacDaysForYear(yrs, extraDias = 0) {
   if (yrs <= 0) return 12 + extraDias;
   for (const r of VACATION_TABLE) if (yrs >= r.from && yrs <= r.to) return r.days + extraDias;
-  return 20 + Math.floor((yrs - 5) / 5) * 2 + extraDias;
+  return 20 + Math.floor((yrs - 1) / 5) * 2 + extraDias;
 }
 
 /**
@@ -372,6 +383,63 @@ function propVacDays(start, end, extraDias = 0) {
   const elapsed  = daysBetween(anniversary, end);
   const fraction = Math.min(1, elapsed / 365);
   return parseFloat((entitlement * fraction).toFixed(4));
+}
+
+// Días de anticipación con que se avisa la prima vacacional antes del aniversario.
+const PRIMA_VAC_AVISO_DIAS = 15;
+
+/**
+ * Prima vacacional del PERIODO ANIVERSARIO en foco, y si toca avisar de su pago.
+ *
+ * Regla de negocio (Art. 80 LFT):
+ *  - Se paga al TÉRMINO de cada año de servicio, en el aniversario de ingreso.
+ *  - Se calcula sobre los días que corresponden a ESE periodo ÚNICAMENTE.
+ *    ⚠️ Esto NO cambió con el arrastre de vacaciones: el arrastre son días no
+ *    gozados que siguen siendo exigibles, pero su prima ya se devengó —y se
+ *    paga— en el año que los generó. Sumarlos aquí pagaría dos veces la misma
+ *    prima. Por eso se usa `vacDaysForYear(periodoNum)` y no el saldo.
+ *  - El aviso aparece 15 días antes del aniversario y permanece hasta que se
+ *    registra el pago (una fila en `prima_vacacional_pagos`, migración 56).
+ *
+ * @param {Date} ingreso
+ * @param {Date} hoy
+ * @param {number} salarioDiario
+ * @param {number} primaPct
+ * @param {number} extraDias      días de vacaciones adicionales por empresa
+ * @param {Set<number>} pagados   números de periodo ya pagados (1, 2, 3…)
+ * @returns {null|{periodoNum,fechaAniversario,dias,salarioDiario,primaPct,monto,estatus,diasParaAniversario}}
+ *   estatus: 'proxima' (faltan ≤15 días) | 'vencida' (aniversario cumplido, sin pagar)
+ */
+function primaVacacionalAviso(ingreso, hoy, salarioDiario, primaPct, extraDias = 0, pagados = null) {
+  const completed = fullYears(ingreso, hoy);
+  const nextAnn = new Date(ingreso);
+  nextAnn.setFullYear(nextAnn.getFullYear() + completed + 1);
+  const daysToNext = daysBetween(hoy, nextAnn);
+
+  let periodoNum, fechaAniversario, estatus;
+  if (daysToNext <= PRIMA_VAC_AVISO_DIAS) {
+    // Dentro de la ventana de aviso previa al próximo aniversario.
+    periodoNum = completed + 1;
+    fechaAniversario = nextAnn;
+    estatus = 'proxima';
+  } else if (completed >= 1) {
+    // Aniversario más reciente ya cumplido: pendiente hasta registrar el pago.
+    periodoNum = completed;
+    fechaAniversario = new Date(ingreso);
+    fechaAniversario.setFullYear(fechaAniversario.getFullYear() + completed);
+    estatus = 'vencida';
+  } else {
+    return null; // aún no cumple su primer año ni está en la ventana de aviso
+  }
+
+  if (pagados && pagados.has(periodoNum)) return null;
+
+  const dias  = vacDaysForYear(periodoNum, extraDias);
+  const monto = parseFloat((dias * salarioDiario * primaPct).toFixed(2));
+  return {
+    periodoNum, fechaAniversario, dias, salarioDiario, primaPct, monto, estatus,
+    diasParaAniversario: daysToNext,
+  };
 }
 
 /**

@@ -3,7 +3,7 @@
  * Art. 76 LFT reform 2023: 12 días año 1, escalonado hasta 32 días
  */
 
-let _VAC = { tab: 1, trabajadores: [], solicitudes: [] };
+let _VAC = { tab: 1, trabajadores: [], solicitudes: [], primas: [] };
 const _sbV = () => window.supabase;
 
 // Mapeo tipo de solicitud (vacaciones) → tipo de registro de asistencia
@@ -14,7 +14,7 @@ async function renderVacaciones() {
   _VAC.tab = 1; // Resetear al entrar al módulo
   try {
     const main = document.getElementById('main-view');
-    const [trabRes, solRes] = await Promise.all([
+    const [trabRes, solRes, primRes] = await Promise.all([
       _sbV().from('trabajadores')
         .select('id,nombre,fecha_ingreso,salario_mensual,periodo_salario,estado,dias_semana')
         .eq('empresa_id', CTX.empresa.id)
@@ -24,9 +24,17 @@ async function renderVacaciones() {
         .select('*,trabajadores(nombre,telefono)')
         .eq('empresa_id', CTX.empresa.id)
         .order('creado_en', { ascending: false }),
+      // Primas vacacionales ya pagadas (migración 56). Va aparte y tolerando
+      // el error: si la migración no estuviera aplicada, el resto del módulo
+      // debe seguir funcionando igual.
+      _sbV().from('prima_vacacional_pagos')
+        .select('trabajador_id,periodo_num,monto,fecha_pago,dias,salario_diario,prima_pct,fecha_aniversario')
+        .eq('empresa_id', CTX.empresa.id),
     ]);
     _VAC.trabajadores = trabRes.data || [];
     _VAC.solicitudes  = solRes.data || [];
+    _VAC.primas       = primRes?.error ? [] : (primRes?.data || []);
+    if (primRes?.error) console.warn('prima_vacacional_pagos:', primRes.error.message);
     if (typeof _navStale === 'function' && _navStale(_gen)) return;
     _renderShellVAC();
     _renderVACTab();
@@ -46,6 +54,7 @@ function _renderShellVAC() {
       <button class="tab-btn ${_VAC.tab===1?'active':''}" onclick="switchVACTab(1)">Solicitudes</button>
       <button class="tab-btn ${_VAC.tab===2?'active':''}" onclick="switchVACTab(2)">+ Nueva solicitud</button>
       <button class="tab-btn ${_VAC.tab===3?'active':''}" onclick="switchVACTab(3)">Saldos</button>
+      <button class="tab-btn ${_VAC.tab===4?'active':''}" onclick="switchVACTab(4)">Prima vacacional</button>
     </div>
     <div id="vac-content" class="animate-in"></div>
   `;
@@ -62,6 +71,7 @@ function _renderVACTab() {
   if (!c) return;
   if (_VAC.tab === 1) _renderVACSolicitudes(c);
   else if (_VAC.tab === 2) _renderVACNueva(c);
+  else if (_VAC.tab === 4) _renderVACPrimas(c);
   else _renderVACSaldos(c);
 }
 
@@ -643,6 +653,151 @@ function _filaSaldoVAC(r, i) {
       <td><strong style="color:${color}">${_fmtDias(s.saldo)}</strong>${s.anticipados > 0 ? `<div style="font-size:.72rem;color:var(--red-warn);">${_fmtDias(s.anticipados)} anticipado(s)</div>` : ''}</td>
       <td>${s.pendientes.length ? `<button class="btn-secondary btn-sm" onclick="toggleDetalleVAC(${i})">Detalle</button>` : ''}</td>
     </tr>${detalle}`;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  PRIMA VACACIONAL PERIÓDICA (Art. 80 LFT)
+//
+//  Distinta de la prima que se paga junto con un disfrute concreto (columna
+//  `prima_vacacional` de la tabla `vacaciones`): ésta se devenga al CUMPLIR
+//  cada año de servicio, se pague o no se tomen las vacaciones. Un trabajador
+//  que nunca solicitó vacaciones sigue teniendo derecho a su prima, y sin este
+//  tablero no había forma de verlo.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Avisos vigentes: un renglón por trabajador con prima pendiente. */
+function _primasPendientes() {
+  const prest = prestacionesEmpresa();
+  const hoy   = new Date();
+  const pagadosPorTrab = new Map();
+  (_VAC.primas || []).forEach(p => {
+    if (!pagadosPorTrab.has(p.trabajador_id)) pagadosPorTrab.set(p.trabajador_id, new Set());
+    pagadosPorTrab.get(p.trabajador_id).add(p.periodo_num);
+  });
+
+  return _VAC.trabajadores.map(t => {
+    if (!t.fecha_ingreso) return null;
+    const daily = calcSalarioDiario(parseFloat(t.salario_mensual || 0), t.periodo_salario || 'mensual');
+    const aviso = primaVacacionalAviso(
+      new Date(t.fecha_ingreso + 'T00:00:00'), hoy, daily,
+      prest.primaVacPct, prest.vacDiasExtra, pagadosPorTrab.get(t.id) || new Set());
+    return aviso ? { trab: t, ...aviso } : null;
+  }).filter(Boolean)
+    // Las vencidas primero, y dentro de ellas la más antigua arriba: es la que
+    // lleva más tiempo sin pagarse.
+    .sort((a, b) => (a.estatus === b.estatus)
+      ? a.fechaAniversario - b.fechaAniversario
+      : (a.estatus === 'vencida' ? -1 : 1));
+}
+
+function _renderVACPrimas(c) {
+  const pendientes = _primasPendientes();
+  const pagadas    = (_VAC.primas || []).length;
+
+  if (!pendientes.length) {
+    c.innerHTML = `<div class="empty-state">
+        <div class="empty-state-icon"><svg class="ic"><use href="#i-check"></use></svg></div>
+        <div class="empty-state-title">Sin primas vacacionales pendientes</div>
+        <p style="margin-top:8px;font-size:.82rem;color:var(--text-muted)">
+          ${pagadas ? `Hay ${pagadas} prima(s) registrada(s) como pagada(s).` : 'El aviso aparece 15 días antes de cada aniversario de ingreso.'}
+        </p>
+      </div>`;
+    return;
+  }
+
+  const BADGE = {
+    vencida: '<span style="background:rgba(192,57,43,.15);color:var(--red-warn);border:1px solid rgba(192,57,43,.3);border-radius:100px;padding:2px 10px;font-size:.75rem;font-weight:700;">Pendiente</span>',
+    proxima: '<span style="background:rgba(217,138,43,.15);color:var(--amber-warn);border:1px solid rgba(217,138,43,.3);border-radius:100px;padding:2px 10px;font-size:.75rem;font-weight:700;">Próxima</span>',
+  };
+  const puede = _vacPuedeAprobar();
+
+  c.innerHTML = `
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Trabajador</th><th>Periodo</th><th>Aniversario</th><th>Días</th><th>Salario diario</th><th>Monto</th><th>Estado</th><th>Acciones</th></tr></thead>
+        <tbody>
+          ${pendientes.map(p => `
+            <tr>
+              <td><strong>${escapeHtml(p.trab.nombre)}</strong></td>
+              <td>${p.periodoNum}° año</td>
+              <td>${formatDateShort(p.fechaAniversario.toISOString().slice(0,10))}${
+                p.estatus === 'proxima' ? ` <span style="color:var(--text-muted);font-size:.78rem;">(en ${p.diasParaAniversario} días)</span>` : ''}</td>
+              <td>${Number(p.dias).toFixed(2).replace(/\.00$/,'')}</td>
+              <td>${fmt(p.salarioDiario)}</td>
+              <td><strong>${fmt(p.monto)}</strong></td>
+              <td>${BADGE[p.estatus]}</td>
+              <td>
+                <button class="btn-icon" title="Recibo de prima vacacional"
+                  onclick="descargarReciboPrimaVac('${p.trab.id}',${p.periodoNum})">
+                  <svg class="ic"><use href="#i-download"></use></svg></button>
+                ${puede ? `<button class="btn-icon" title="Registrar como pagada"
+                  onclick="registrarPrimaVacPagada('${p.trab.id}',${p.periodoNum},this)">
+                  <svg class="ic"><use href="#i-check"></use></svg></button>` : ''}
+              </td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+    <p style="margin-top:12px;font-size:.8rem;color:var(--text-muted)">
+      La prima corresponde a los días del periodo aniversario en foco (Art. 80 LFT).
+      No incluye días arrastrados de ciclos anteriores: su prima se devengó en el año que los generó.
+    </p>`;
+}
+
+/** Busca el aviso vigente de un trabajador y periodo, para no recalcularlo dos veces. */
+function _primaVacDe(trabId, periodoNum) {
+  return _primasPendientes().find(p => p.trab.id === trabId && p.periodoNum === periodoNum) || null;
+}
+
+async function descargarReciboPrimaVac(trabId, periodoNum) {
+  try {
+    const p = _primaVacDe(trabId, periodoNum);
+    if (!p) { showToast('Ese aviso ya no está vigente; recarga la vista.'); return; }
+    generateReciboPrimaVacacional(CTX.empresa, p.trab, {
+      periodoNum: p.periodoNum, fechaAniversario: p.fechaAniversario,
+      dias: p.dias, salarioDiario: p.salarioDiario, primaPct: p.primaPct,
+      monto: p.monto, fechaPago: new Date(),
+    });
+  } catch(e) { showError(e); }
+}
+
+async function registrarPrimaVacPagada(trabId, periodoNum, btn) {
+  const p = _primaVacDe(trabId, periodoNum);
+  if (!p) { showToast('Ese aviso ya no está vigente; recarga la vista.'); return; }
+
+  const ok = await showConfirmacion({
+    titulo: 'Registrar prima vacacional como pagada',
+    mensaje: `Se registrará el pago de ${fmt(p.monto)} a ${p.trab.nombre} por su ${p.periodoNum}° año de servicio. El aviso dejará de aparecer.`,
+    textoConfirmar: 'Registrar pago',
+  });
+  if (!ok) return;
+
+  btnCargando(btn, 'Guardando…');
+  try {
+    const { error } = await _sbV().from('prima_vacacional_pagos').insert({
+      empresa_id:        CTX.empresa.id,
+      trabajador_id:     trabId,
+      periodo_num:       p.periodoNum,
+      fecha_aniversario: p.fechaAniversario.toISOString().slice(0,10),
+      dias:              p.dias,
+      salario_diario:    p.salarioDiario,
+      prima_pct:         p.primaPct,
+      monto:             p.monto,
+    });
+    // El UNIQUE(trabajador_id, periodo_num) es la red real contra el doble
+    // pago: dos pestañas abiertas podrían intentarlo a la vez.
+    if (error) {
+      if (error.code === '23505') { showToast('Esa prima ya estaba registrada como pagada.'); }
+      else throw error;
+    } else {
+      showToast('Prima vacacional registrada como pagada.');
+    }
+    await renderVacaciones();
+    switchVACTab(4);
+  } catch(e) {
+    showError(e);
+    if (typeof btnRestaurar === 'function') btnRestaurar(btn);
+  }
 }
 
 function _renderVACSaldos(c) {

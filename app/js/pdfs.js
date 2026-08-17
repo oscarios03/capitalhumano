@@ -3197,6 +3197,97 @@ function generateActaPDF(acta, empresa, trab, sucursal = null, opts = {}) {
 //  arrastre = { vigente, prescrito, ciclos[] } | null — opcional; si viene, se
 //  imprime el bloque de días pendientes de ciclos anteriores.
 // ═══════════════════════════════════════════════════════════════════════════
+// ─── RECIBO DE PRIMA VACACIONAL ───────────────────────────────────────────────
+/**
+ * Recibo independiente del pago de prima vacacional (Art. 80 LFT) por un
+ * periodo aniversario. Es independiente del recibo de nómina a propósito: la
+ * prima se paga al cumplir el año de servicio, no en el periodo de nómina en
+ * que caiga, y necesita su propio comprobante firmado.
+ *
+ * @param {object} data { periodoNum, fechaAniversario:Date, dias, salarioDiario,
+ *                        primaPct, monto, fechaPago:Date, folio }
+ */
+function generateReciboPrimaVacacional(empresa, trab, data, sucursal = null) {
+  empresa = resolveUbicacion(empresa, sucursal);
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'letter' });
+  _registrarFuenteRoboto(doc);
+  const ml = 25, mr = 25;
+  const pw = doc.internal.pageSize.getWidth();
+  const tw = pw - ml - mr;
+
+  const folio     = data.folio || `PV-${Date.now().toString().slice(-7)}`;
+  const fechaPago = data.fechaPago instanceof Date ? data.fechaPago : new Date();
+  const anniv     = data.fechaAniversario instanceof Date
+    ? data.fechaAniversario : new Date(data.fechaAniversario);
+
+  let y = pdfHeader(doc, 'RECIBO DE PRIMA VACACIONAL',
+                    'Artículo 80 de la Ley Federal del Trabajo', ml, mr);
+
+  doc.setFont('Roboto','normal'); doc.setFontSize(9); doc.setTextColor(80,80,80);
+  doc.text(`${empresa.ciudad || '[CIUDAD]'}, a ${npDate(fechaPago)}`, pw-mr, y, { align:'right' });
+  y += 10;
+
+  doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(100,100,100);
+  doc.text('TRABAJADOR:', ml, y); y += 5;
+  doc.setFont('Roboto','bold'); doc.setFontSize(10.5); doc.setTextColor(20,20,20);
+  doc.text(trab.nombre || '', ml, y); y += 5;
+  doc.setFont('Roboto','normal'); doc.setFontSize(8.5); doc.setTextColor(70,70,70);
+  [
+    trab.puesto && `Puesto: ${trab.puesto}`,
+    trab.rfc    && `RFC: ${trab.rfc}`,
+    trab.nss    && `NSS: ${trab.nss}`,
+    `Fecha de ingreso: ${npDate(trab.fecha_ingreso + 'T00:00:00')}`,
+  ].filter(Boolean).forEach(l => { doc.text(l, ml, y); y += 4.5; });
+  y += 4; y = pdfLine(doc, y, ml, mr) + 6;
+
+  doc.setFont('Roboto','bold'); doc.setFontSize(8.5); doc.setTextColor(50,50,50);
+  doc.text('DESGLOSE DEL CÁLCULO', ml, y); y += 6;
+
+  const diasTxt = Number(data.dias).toFixed(2).replace(/\.00$/, '');
+  doc.autoTable({
+    startY: y, margin:{ left:ml, right:mr },
+    body: [
+      ['Periodo aniversario', `${data.periodoNum}° año de servicio, cumplido el ${npDate(anniv)}`],
+      ['Días de vacaciones del periodo', `${diasTxt} días (Art. 76 LFT)`],
+      ['Salario diario', fmt(data.salarioDiario)],
+      ['Porcentaje de prima', `${(data.primaPct*100).toFixed(0)}% (Art. 80 LFT, mínimo 25%)`],
+      ['Cálculo', `${diasTxt} × ${fmt(data.salarioDiario)} × ${(data.primaPct*100).toFixed(0)}%`],
+    ],
+    foot: [['MONTO PAGADO', fmt(data.monto)]],
+    styles:{ fontSize:8.5, cellPadding:2.6, textColor:[40,40,40] },
+    footStyles:{ fillColor:[15,36,56], textColor:[21,128,61], fontStyle:'bold', fontSize:10 },
+    alternateRowStyles:{ fillColor:[248,248,252] },
+    columnStyles:{ 0:{ fontStyle:'bold', cellWidth:75 } },
+    theme:'grid',
+  });
+  y = doc.lastAutoTable.finalY + 10;
+
+  // La prima corresponde SÓLO a este periodo aniversario: decirlo en el propio
+  // recibo evita que se lea como finiquito de primas anteriores no pagadas.
+  const declTxt = `En ${empresa.ciudad || '[CIUDAD]'}, a ${npDate(fechaPago)}, el C. ${trab.nombre}, con RFC ${trab.rfc || 'N/A'}, declara haber recibido de ${empresa.nombre} la cantidad de ${fmt(data.monto)} (${montoEnLetras(data.monto)}) por concepto de PRIMA VACACIONAL correspondiente a su ${data.periodoNum}° año de servicio, cumplido el ${npDate(anniv)}, en los términos del artículo 80 de la Ley Federal del Trabajo. El presente recibo ampara únicamente la prima de ese periodo y no comprende primas de periodos distintos ni constituye renuncia de derechos, la cual sería nula conforme al artículo 5o. fracción XIII de la misma Ley.`;
+  doc.setFont('Roboto','normal'); doc.setFontSize(9.5); doc.setTextColor(30,30,30);
+  const dLines = doc.splitTextToSize(declTxt, tw);
+  // La declaración y las firmas se reservan juntas: una hoja final con sólo
+  // rúbricas no dice qué se firmó.
+  if (y + dLines.length * 5.2 + 46 > doc.internal.pageSize.getHeight() - 22) { doc.addPage(); y = 25; }
+  doc.text(dLines, ml, y); y += dLines.length * 5.2 + 20;
+
+  const sigW = tw / 2 - 8;
+  const c1 = ml, c2 = ml + sigW + 16;
+  doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
+  [c1, c2].forEach(cx => doc.line(cx, y + 16, cx + sigW, y + 16));
+  doc.setFont('Roboto','bold'); doc.setFontSize(7.5); doc.setTextColor(30,30,30);
+  doc.text('EL PATRÓN / REP. LEGAL', c1 + sigW/2, y + 21, { align:'center' });
+  doc.text('EL TRABAJADOR',          c2 + sigW/2, y + 21, { align:'center' });
+  doc.setFont('Roboto','normal'); doc.setFontSize(7); doc.setTextColor(100,100,100);
+  doc.text(empresa.representante || empresa.nombre || '', c1 + sigW/2, y + 25, { align:'center' });
+  doc.text(trab.nombre || '', c2 + sigW/2, y + 25, { align:'center' });
+
+  _footerFolio(doc, ml, mr, folio, empresa.nombre);
+  doc.save(_nombreArchivo(`recibo-prima-vacacional-${data.periodoNum}`, trab));
+}
+
 function generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal = null) {
   empresa = resolveUbicacion(empresa, sucursal);
   const { jsPDF } = window.jspdf;
