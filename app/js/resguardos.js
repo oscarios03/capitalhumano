@@ -225,60 +225,137 @@ async function _subirCartaFirmada(trabajadorId, resguardoIds) {
   if (typeof showToast === 'function') showToast('Carta responsiva guardada en el expediente digital', 'success');
 }
 
+// El formato es el mismo de los demás recibos que firma el trabajador (ver la
+// nota de pdfs.js): aquí no acusa dinero sino herramienta, pero es igual un
+// documento que firma de recibido y que el patrón tiene que poder exhibir.
 function generarCartaResponsivaPDF(empresa, trab, items, opts = {}) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'letter' });
   _registrarFuenteRoboto(doc);
-  const ml = 25, mr = 25;
+  const ml = 12, mr = 12;
   const pw = doc.internal.pageSize.getWidth();
+  const ph = doc.internal.pageSize.getHeight();
   const tw = pw - ml - mr;
   const folio = `RSG-${Date.now().toString().slice(-7)}`;
-  let y = pdfHeader(doc, 'CARTA RESPONSIVA DE RESGUARDO', 'Entrega de herramienta, equipo y/o uniforme', ml, mr);
 
-  doc.setFont('Roboto','normal'); doc.setFontSize(10); doc.setTextColor(60,60,60);
-  doc.text(`${empresa.ciudad || ''}, a ${npDate(new Date())}`, pw - mr, y, { align:'right' }); y += 10;
+  const _p2   = (n) => String(n).padStart(2, '0');
+  const ahora = new Date();
+  const fEmision = `${_p2(ahora.getDate())}/${_p2(ahora.getMonth()+1)}/${ahora.getFullYear()} ${_p2(ahora.getHours())}:${_p2(ahora.getMinutes())}`;
+  // Suma llana de la columna, sin multiplicar por la cantidad: el formulario
+  // pide "Valor est." junto a "Cantidad" sin decir si es unitario o de la
+  // partida, y en un documento que el trabajador firma no se puede inflar el
+  // valor por una suposición. Así la columna cuadra con la caja a la vista.
+  const valorTotal = items.reduce((s, r) => s + (parseFloat(r.valor_estimado) || 0), 0);
 
-  doc.setFont('Roboto','bold'); doc.setFontSize(10); doc.setTextColor(20,20,20);
-  doc.text((empresa.nombre||'').toUpperCase(), ml, y); y += 6;
-  if (empresa.representante) { doc.setFont('Roboto','normal'); doc.setFontSize(9); doc.text(`Representante: ${empresa.representante}`, ml, y); y += 6; }
-  doc.setFont('Roboto','normal'); doc.setFontSize(9); doc.setTextColor(60,60,60);
-  doc.text(`Trabajador: ${trab.nombre}${trab.puesto ? ' — ' + trab.puesto : ''}`, ml, y); y += 10;
+  // Sin renglones de timbrado: un resguardo de herramienta no genera CFDI.
+  const yReg = _rnEncabezado(doc, ml, mr, 'CARTA RESPONSIVA DE RESGUARDO', empresa, folio, fEmision,
+    { rotuloFolio:'RESGUARDO:', timbrado:false });
+  _rnFranja(doc, ml, mr, yReg,
+    `LUGAR DE EXPEDICIÓN : ${(empresa.ciudad || '—').toUpperCase()}`,
+    'ENTREGA DE HERRAMIENTA, EQUIPO Y/O UNIFORME');
+  let y = _rnBloqueDatos(doc, ml, mr, yReg + 12, [
+    ['TRABAJADOR :',   trab.nombre],
+    ['RFC :',          trab.rfc],
+    ['CURP :',         trab.curp],
+    ['PUESTO :',       trab.puesto],
+    ['DEPARTAMENTO :', trab.departamento],
+  ], [
+    ['FEC. DE ENTREGA :', formatDateShort(ahora)],
+    ['PARTIDAS :',        String(items.length)],
+    ['PIEZAS :',          String(items.reduce((s, r) => s + (parseInt(r.cantidad) || 1), 0))],
+    ['REPRESENTANTE :',   empresa.representante],
+  ]) + 3;
 
   doc.autoTable({
-    startY: y, margin:{ left:ml, right:mr },
-    head:[['Artículo','Núm. serie','Cant.','Valor est.','Estado de entrega']],
-    body: items.map(r => [r.articulo, r.numero_serie || '—', String(r.cantidad), r.valor_estimado ? fmt(r.valor_estimado) : '—', {nuevo:'Nuevo',buen_estado:'Buen estado',usado:'Usado'}[r.estado_entrega] || '—']),
-    styles:{ fontSize:9, cellPadding:3 },
-    headStyles:{ fillColor:[39,50,80], textColor:[255,255,255], fontStyle:'bold' },
+    startY: y,
+    margin: { left:ml, right:mr, top:22, bottom:26 },
+    head: [['#','ARTÍCULO','NÚM. DE SERIE','CANT.','VALOR EST.','ESTADO DE ENTREGA']],
+    body: items.map((r, i) => [
+      String(i + 1),
+      r.articulo,
+      r.numero_serie || '—',
+      String(r.cantidad),
+      r.valor_estimado ? _rnImp(r.valor_estimado) : '—',
+      { nuevo:'Nuevo', buen_estado:'Buen estado', usado:'Usado' }[r.estado_entrega] || '—',
+    ]),
+    styles: { font:'Roboto', fontSize:7.6, cellPadding:1.8, textColor:[30,30,30],
+              lineColor:_RN_LINEA, lineWidth:0.2, valign:'middle' },
+    headStyles: { font:'Roboto', fillColor:[255,255,255], textColor:[20,20,20],
+                  fontStyle:'bold', fontSize:7, halign:'center',
+                  lineColor:_RN_LINEA, lineWidth:0.2 },
+    columnStyles: {
+      0:{ cellWidth:9,  halign:'center', textColor:[110,110,115] },
+      1:{ cellWidth: tw - 9 - 38 - 14 - 26 - 32, fontStyle:'bold' },
+      2:{ cellWidth:38, textColor:[95,95,100] },
+      3:{ cellWidth:14, halign:'center' },
+      4:{ cellWidth:26, halign:'right' },
+      5:{ cellWidth:32, textColor:[95,95,100] },
+    },
+    didDrawPage: (data) => {
+      if (data.pageNumber === 1) return;
+      doc.setFont('Roboto','bold'); doc.setFontSize(7.5); doc.setTextColor(..._RN_AZUL);
+      doc.text(`RESGUARDO ${folio} — CONTINUACIÓN`, ml, 15);
+      doc.setFont('Roboto','normal'); doc.setTextColor(60,60,65);
+      doc.text(String(trab.nombre || ''), pw - mr, 15, { align:'right' });
+      doc.setDrawColor(..._RN_LINEA); doc.setLineWidth(0.3);
+      doc.line(ml, 17.5, pw - mr, 17.5);
+    },
     theme:'grid',
   });
-  y = doc.lastAutoTable.finalY + 10;
+  y = doc.lastAutoTable.finalY + 5;
 
-  doc.setFont('Roboto','normal'); doc.setFontSize(9.5); doc.setTextColor(40,40,40);
+  if (y + 26 > ph - 26) { doc.addPage(); y = 24; }
+  if (valorTotal > 0) {
+    const letras = `( ${montoEnLetras(valorTotal)} )`;
+    doc.setFont('Roboto','bold'); doc.setTextColor(35,35,35);
+    _rnAjustarFuente(doc, letras, 104, 8, 5.8);
+    doc.text(letras, pw - mr - 82, y + 4, { align:'right' });
+  }
+  y = _rnCajaTotales(doc, mr, y, [
+    ['PARTIDAS :',                 items.length, 'texto'],
+    ['SUMA DE VALORES ESTIMADOS :', valorTotal],
+  ], 'SUMA DE VALORES ESTIMADOS :') + 8;
+
   const clausulas = [
     'El trabajador recibe de conformidad el/los artículo(s) descritos en la tabla anterior y se compromete a su conservación y uso adecuado durante la relación laboral, en cumplimiento de la obligación de cuidar los materiales y útiles que se le den para el trabajo (Art. 134 fracc. VI LFT).',
     'El trabajador se obliga a restituir el/los artículo(s) a la empresa al término de la relación laboral, por cualquier causa, en el estado en que razonablemente corresponda a su uso normal.',
     'La pérdida o el daño del/de los artículo(s) por causa imputable al trabajador podrá generar la responsabilidad correspondiente en los términos de la legislación aplicable, la cual será determinada y, en su caso, cobrada conforme a los procedimientos y requisitos legales respectivos (no aplica descuento automático en nómina sin que medie el consentimiento del trabajador y la comprobación de la responsabilidad, Art. 110 fracc. I LFT).',
   ];
-  clausulas.forEach((c, i) => {
-    const l = doc.splitTextToSize(`${i+1}. ${c}`, tw);
-    doc.text(l, ml, y); y += l.length * 5 + 6;
+  doc.setFontSize(6.8);
+  const clLineas = clausulas.map((c, i) => doc.splitTextToSize(`${i+1}. ${c}`, tw));
+  const altoCl   = clLineas.reduce((s, l) => s + l.length * 2.9 + 2.5, 0);
+  // Las cláusulas y las firmas se reservan juntas: lo que el trabajador firma
+  // tiene que estar en la misma hoja que su firma.
+  if (y + 3.8 + altoCl + 30 > ph - 26) { doc.addPage(); y = 24; }
+  doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+  doc.text('DECLARACIÓN DEL TRABAJADOR', ml, y); y += 3.8;
+  doc.setFont('Roboto','normal'); doc.setFontSize(6.8); doc.setTextColor(75,75,80);
+  clLineas.forEach(l => { doc.text(l, ml, y); y += l.length * 2.9 + 2.5; });
+  y += 6;
+
+  if (y < ph - 26 - 26) y = ph - 26 - 26;
+  const colW = tw / 2 - 14;
+  const xf1 = ml + 6, xf2 = pw - mr - 6 - colW;
+  doc.setDrawColor(120,120,125); doc.setLineWidth(0.3);
+  doc.line(xf1, y + 12, xf1 + colW, y + 12);
+  doc.line(xf2, y + 12, xf2 + colW, y + 12);
+  doc.setFont('Roboto','bold'); doc.setFontSize(7.2); doc.setTextColor(30,30,30);
+  doc.text('EL TRABAJADOR',              xf1 + colW/2, y + 16, { align:'center' });
+  doc.text('EL PATRÓN / REPRESENTANTE',  xf2 + colW/2, y + 16, { align:'center' });
+  doc.setFont('Roboto','normal'); doc.setTextColor(85,85,90);
+  const pieFirma = (txt, cx) => {
+    if (!txt) return;
+    _rnAjustarFuente(doc, txt, colW, 7, 5.5);
+    doc.text(txt, cx + colW/2, y + 20, { align:'center' });
+  };
+  pieFirma(trab.nombre, xf1);
+  pieFirma(empresa.representante || empresa.nombre, xf2);
+
+  _rnPieRecibo(doc, ml, mr, folio, empresa.nombre, {
+    leyenda:    'Constancia interna de entrega de herramienta, equipo y/o uniforme',
+    leyendaIzq: 'Art. 134 fr. VI LFT',
+    leyendaDer: 'Restitución al término de la relación',
   });
-
-  y += 10;
-  doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
-  doc.line(ml, y, ml + 75, y);
-  doc.line(pw - mr - 75, y, pw - mr, y);
-  y += 5;
-  doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(30,30,30);
-  doc.text('Firma del trabajador', ml, y);
-  doc.text('Firma del representante', pw - mr - 75, y);
-  y += 5;
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(80,80,80);
-  doc.text(trab.nombre, ml, y);
-  doc.text(empresa.representante || empresa.nombre || '', pw - mr - 75, y);
-
-  _footerFolio(doc, ml, mr, folio, empresa.nombre);
 
   if (opts.asBlob) return doc.output('blob');
   doc.save(`carta-responsiva-${(trab.nombre||'trabajador').replace(/\s+/g,'-').toLowerCase()}.pdf`);
