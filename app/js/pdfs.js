@@ -5,6 +5,189 @@
  */
 
 // ─── RECIBO DE NÓMINA ─────────────────────────────────────────────────────────
+//
+// El formato es el del CFDI de nómina que el trabajador ya reconoce de otros
+// empleos: banda azul marino, folio en rojo, tabla única de percepciones y
+// deducciones con las claves del SAT, y caja de totales abajo a la derecha.
+//
+// Lo que NO se reproduce del CFDI es todo lo que sólo existe una vez timbrado
+// —folio fiscal (UUID), sellos digitales, cadena original y QR de verificación—.
+// El timbrado lo hace el PAC de la empresa (Art. 99 fr. III LISR); imprimir esos
+// campos con datos inventados convertiría el recibo en un comprobante fiscal
+// falso, así que se imprimen como pendientes y el pie lo dice con todas sus
+// letras. El documento vale como comprobante interno de pago (Arts. 101 y 132
+// fr. VII LFT), que es lo que es.
+const _RN_NAVY  = [23, 54, 93];
+const _RN_AZUL  = [12, 71, 138];
+const _RN_ROJO  = [178, 24, 24];
+const _RN_LINEA = [125, 130, 140];
+const _RN_TENUE = [140, 142, 150];
+
+// Claves de los catálogos c_TipoPercepcion y c_TipoDeduccion del SAT (Anexo 20,
+// complemento de nómina 1.2). Se imprimen como referencia para el contador: son
+// las mismas con las que después se timbra el concepto.
+const _RN_CLAVE_PRESTACION = {
+  premio_puntualidad: '010',
+  premio_asistencia:  '049',
+  ayuda_transporte:   '036',
+  fondo_ahorro:       '005',
+  vales_despensa:     '029',
+};
+
+/** Importe sin símbolo de moneda: en el cuerpo del recibo el "$" va aparte. */
+const _rnImp = (v) => new Intl.NumberFormat('es-MX',
+  { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(parseFloat(v) || 0);
+
+// Claves de c_TipoPercepcion para los conceptos de una baja. Se resuelven por
+// el fundamento del concepto, que es lo estable: los nombres cambian de
+// redacción (calculo.js los usa también en pantalla), los artículos no.
+const _RN_CLAVE_BAJA = {
+  'Art. 50 fracc. I LFT':  '025',   // Indemnización constitucional
+  'Art. 50 fracc. II LFT': '025',   // 20 días por año
+  'Art. 162 LFT':          '022',   // Prima de antigüedad
+  'Art. 76 LFT':           '001',   // Vacaciones — se pagan como salario
+  'Art. 80 LFT':           '021',   // Prima vacacional
+  'Art. 87 LFT':           '002',   // Gratificación anual (aguinaldo)
+  'Arts. 82 y 88 LFT':     '001',   // Salarios pendientes de pago
+};
+
+/** Baja el tamaño de fuente hasta que el texto quepa en `maxW` milímetros. */
+function _rnAjustarFuente(doc, texto, maxW, fsIni, fsMin) {
+  let fs = fsIni;
+  doc.setFontSize(fs);
+  while (fs > fsMin && doc.getTextWidth(texto) > maxW) { fs -= 0.5; doc.setFontSize(fs); }
+  return fs;
+}
+
+/**
+ * Encabezado común de los recibos: banda azul marino con el título, razón
+ * social y datos fiscales del emisor a la izquierda, e identificadores del
+ * comprobante a la derecha. Devuelve la Y en la que cierra el bloque.
+ *
+ * `opts.timbrado:false` quita los renglones de folio fiscal y CSD. Los lleva el
+ * recibo que algún día se timbra —los de pago—; un resguardo de herramienta o
+ * la lista de la raya no generan CFDI y anunciarles un timbre que nunca va a
+ * llegar sólo confunde a quien los lee.
+ */
+function _rnEncabezado(doc, ml, mr, titulo, empresa, folio, fEmision, opts = {}) {
+  const pw = doc.internal.pageSize.getWidth();
+
+  doc.setFillColor(..._RN_NAVY);
+  doc.rect(ml, 10, pw - ml - mr, 9, 'F');
+  doc.setFont('Roboto','bold'); doc.setFontSize(13); doc.setTextColor(255,255,255);
+  doc.text(titulo, pw/2, 16.3, { align:'center' });
+
+  const nombreEmp = (empresa.nombre || '').toUpperCase();
+  doc.setFont('Roboto','bold'); doc.setTextColor(20,20,20);
+  _rnAjustarFuente(doc, nombreEmp, 105, 14, 8.5);
+  doc.text(nombreEmp, ml, 27);
+
+  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(55,55,60);
+  let yIzq = 33;
+  if (empresa.rfc) { doc.text(`RFC: ${empresa.rfc}`, ml, yIzq); yIzq += 4.2; }
+  if (empresa.domicilio) {
+    const dl = doc.splitTextToSize(String(empresa.domicilio), 100);
+    doc.text(dl, ml, yIzq); yIzq += dl.length * 4.2;
+  }
+  if (empresa.registro_patronal) {
+    doc.text(`Registro patronal IMSS: ${empresa.registro_patronal}`, ml, yIzq); yIzq += 4.2;
+  }
+
+  // Columna derecha — los identificadores del comprobante. Los dos que sólo
+  // nacen con el timbre se rotulan como pendientes: ver la nota de arriba.
+  const xDer = pw - mr;
+  let yDer = 26;
+  const etq = (txt) => {
+    doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+    doc.text(txt, xDer, yDer, { align:'right' }); yDer += 3.7;
+  };
+  const val = (txt, size, color) => {
+    doc.setFont('Roboto','normal'); doc.setFontSize(size || 8);
+    doc.setTextColor(...(color || [30,30,30]));
+    doc.text(txt, xDer, yDer, { align:'right' }); yDer += 4.8;
+  };
+  etq(opts.rotuloFolio || 'RECIBO:');
+  doc.setFont('Roboto','bold'); doc.setFontSize(10); doc.setTextColor(..._RN_ROJO);
+  doc.text(folio, xDer, yDer, { align:'right' }); yDer += 5.2;
+  if (opts.timbrado !== false) {
+    etq('Folio fiscal (UUID)');
+    val('PENDIENTE DE TIMBRADO', 7.5, _RN_TENUE);
+    etq('No. de serie del CSD');
+    val('PENDIENTE DE TIMBRADO', 7.5, _RN_TENUE);
+  }
+  (opts.extra || []).forEach(f => { etq(f[0]); val(f[1], 8); });
+  etq('Fecha y hora de emisión:');
+  val(fEmision, 8);
+
+  return Math.max(yIzq, yDer - 1.5, 58);
+}
+
+/** Franja de dos rótulos entre reglas (lugar de expedición, período…). */
+function _rnFranja(doc, ml, mr, y, izq, der) {
+  const pw = doc.internal.pageSize.getWidth();
+  doc.setDrawColor(..._RN_LINEA); doc.setLineWidth(0.3);
+  doc.line(ml, y, pw - mr, y);
+  doc.setFont('Roboto','bold'); doc.setFontSize(7.2); doc.setTextColor(60,60,65);
+  doc.text(izq, ml, y + 4.6);
+  doc.text(der, pw - mr, y + 4.6, { align:'right' });
+  doc.line(ml, y + 7, pw - mr, y + 7);
+  return y + 7;
+}
+
+/**
+ * Bloque de datos a dos columnas, rótulo tenue y valor en negritas. Cada
+ * columna es [[rótulo, valor], …]. Devuelve la Y en que termina el bloque.
+ */
+function _rnBloqueDatos(doc, ml, mr, y, colIzq, colDer) {
+  const pw = doc.internal.pageSize.getWidth();
+  const celda = (x, wLab, yF, lab, valor, maxW) => {
+    doc.setFont('Roboto','normal'); doc.setFontSize(7); doc.setTextColor(95,95,100);
+    doc.text(lab, x, yF);
+    const txt = (valor == null || valor === '') ? '—' : String(valor);
+    doc.setFont('Roboto','bold'); doc.setTextColor(20,20,20);
+    _rnAjustarFuente(doc, txt, maxW, 8.2, 5.5);
+    doc.text(txt, x + wLab, yF);
+  };
+  colIzq.forEach((f, i) => celda(ml + 1,   27, y + i * 4.7, f[0], f[1], 68));
+  colDer.forEach((f, i) => celda(pw/2 + 6, 34, y + i * 4.7, f[0], f[1], 55));
+  return y + Math.max(colIzq.length, colDer.length) * 4.7;
+}
+
+/**
+ * Caja de totales de abajo a la derecha. `filas` son [rótulo, importe] y
+ * `resaltar` es el rótulo del renglón que lleva fondo (el importe que se
+ * declara recibido). Devuelve la Y en que termina.
+ *
+ * Un tercer elemento 'texto' en la fila la saca del formato de moneda, para
+ * los renglones que no son dinero (un conteo, por ejemplo). Es explícito y no
+ * deducido del tipo: los NUMERIC de Supabase llegan como cadena, así que
+ * adivinarlo por typeof dejaría sin "$" a importes de verdad.
+ */
+function _rnCajaTotales(doc, mr, y, filas, resaltar) {
+  const pw = doc.internal.pageSize.getWidth();
+  const wTot = 80, xTot = pw - mr - wTot, hFila = 6;
+  filas.forEach((f, i) => {
+    const yF = y + i * hFila;
+    if (f[0] === resaltar) { doc.setFillColor(240,242,247); doc.rect(xTot, yF, wTot, hFila, 'F'); }
+    doc.setDrawColor(..._RN_LINEA); doc.setLineWidth(0.25);
+    doc.rect(xTot, yF, wTot, hFila);
+    doc.line(xTot + 44, yF, xTot + 44, yF + hFila);
+    doc.setFont('Roboto','bold'); doc.setTextColor(30,30,30);
+    // El rótulo se encoge si no cabe: hay cajas con rótulos más largos que
+    // "NETO RECIBIDO" y se montaban sobre la línea del importe.
+    _rnAjustarFuente(doc, f[0], 40, 8, 5.5);
+    doc.text(f[0], xTot + 2.5, yF + 4);
+    doc.setFontSize(8);
+    if (f[2] === 'texto') {
+      doc.text(String(f[1]), xTot + wTot - 2.5, yF + 4, { align:'right' });
+    } else {
+      doc.text('$', xTot + 47, yF + 4);
+      doc.text(_rnImp(f[1]), xTot + wTot - 2.5, yF + 4, { align:'right' });
+    }
+  });
+  return y + filas.length * hFila;
+}
+
 /**
  * Genera y descarga el PDF del recibo de nómina.
  * @param {string} reciboId  UUID del registro en recibos_nomina
@@ -30,253 +213,350 @@ async function generarReciboNominaBlob(reciboId) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'letter' });
   _registrarFuenteRoboto(doc);
-  const ml  = 25, mr = 25;
+  const ml  = 12, mr = 12;
   const pw  = doc.internal.pageSize.getWidth();
   const ph  = doc.internal.pageSize.getHeight();
   const tw  = pw - ml - mr;
-  const t   = recibo.trabajadores || {};
+  const t   = recibo.trabajadores   || {};
   const p   = recibo.periodos_nomina || {};
 
   const folio = recibo.folio || `NOM-${reciboId.slice(-6)}`;
-  let y = 0;
-  const ck = (n=20) => { if (y + n > ph - 20) { doc.addPage(); y = 22; } };
 
-  // ── 1. ENCABEZADO ────────────────────────────────────────────────────────
-  doc.setFillColor(15,20,40); doc.rect(0,0,pw,36,'F');
-  doc.setFont('Roboto','bold'); doc.setFontSize(12); doc.setTextColor(21,128,61);
-  doc.text(empresa.nombre||'', pw/2, 11, { align:'center' });
-  doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(180,185,200);
-  doc.text([empresa.rfc, empresa.domicilio].filter(Boolean).join('  |  '), pw/2, 18, { align:'center' });
-  doc.setFont('Roboto','bold'); doc.setFontSize(11); doc.setTextColor(255,255,255);
-  doc.text('RECIBO DE NÓMINA', pw/2, 30, { align:'center' });
-  y = 42;
-
-  // Folio y período
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(120,120,120);
-  doc.text(`Folio: ${folio}  |  Período: ${p.nombre||''}`, pw/2, y, { align:'center' });
-  y += 10;
-
-  // ── 2. BLOQUE TRABAJADOR ─────────────────────────────────────────────────
-  const bH = 40;
-  doc.setFillColor(248,248,252);
-  doc.rect(ml, y, tw, bH, 'F');
-  doc.setDrawColor(220,220,220); doc.setLineWidth(0.3);
-  doc.rect(ml, y, tw, bH);
-  doc.line(pw/2, y, pw/2, y+bH);
-
-  // Columna izquierda — trabajador
-  doc.setFont('Roboto','bold'); doc.setFontSize(10); doc.setTextColor(20,20,20);
-  doc.text(t.nombre||'', ml+3, y+8);
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(80,80,80);
-  let yi = y+14;
-  if (t.rfc)  { doc.text(`RFC: ${t.rfc}`,   ml+3, yi); yi+=4.2; }
-  if (t.nss)  { doc.text(`NSS: ${t.nss}`,   ml+3, yi); yi+=4.2; }
-  if (t.curp) { doc.text(`CURP: ${t.curp}`, ml+3, yi); yi+=4.2; }
-  if (t.puesto)     { doc.text(`Puesto: ${t.puesto}`,          ml+3, yi); yi+=4; }
-  if (t.departamento){ doc.text(`Área: ${t.departamento}`,     ml+3, yi); }
-
-  // Columna derecha — datos del período. El salario diario sale del propio
-  // recibo: recalcularlo con el salario vigente hacía que "N días × salario"
-  // dejara de multiplicar al salario_base guardado tras un aumento.
+  // El salario diario sale del propio recibo: recalcularlo con el salario
+  // vigente hacía que "N días × salario" dejara de multiplicar al salario_base
+  // guardado tras un aumento.
   const daily = salarioDiarioDelRecibo(recibo, calcSalarioDiario(t.salario_mensual||0, t.periodo_salario||'mensual'));
-  const c2    = pw/2 + 3;
-  let yj = y+8;
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(80,80,80);
-  doc.text(`Período: ${formatDateShort(p.fecha_inicio)} al ${formatDateShort(p.fecha_fin)}`, c2, yj); yj+=4.5;
-  // La fecha de pago es independiente del fin del período (Art. 88 LFT)
-  if (p.fecha_pago) { doc.text(`Fecha de pago: ${formatDateShort(p.fecha_pago)}`, c2, yj); yj+=4.5; }
-  doc.text(`Días laborados: ${recibo.dias_laborados}`,            c2, yj); yj+=4.5;
-  doc.text(`Salario diario: ${fmt(daily)}`,                   c2, yj); yj+=4.5;
-  doc.text(`Forma de pago: ${recibo.forma_pago||'Depósito'}`, c2, yj); yj+=4.5;
-  if (recibo.cuenta_bancaria) doc.text(`CLABE: ${recibo.cuenta_bancaria}`, c2, yj);
-  y += bH + 10;
 
-  // ── 3. TABLA PERCEPCIONES ────────────────────────────────────────────────
-  const percRows = [
-    [`Salario base`, `${recibo.dias_laborados} días × ${fmt(daily)}`, fmt(recibo.salario_base)],
-  ];
+  // Fecha y hora de emisión: la de generación del recibo, no la de hoy.
+  const _p2  = (n) => String(n).padStart(2, '0');
+  const _emi = recibo.created_at ? new Date(recibo.created_at) : new Date();
+  const fEmision = isNaN(_emi.getTime()) ? '—'
+    : `${_p2(_emi.getDate())}/${_p2(_emi.getMonth()+1)}/${_emi.getFullYear()} ${_p2(_emi.getHours())}:${_p2(_emi.getMinutes())}`;
+
+  // El RFC de 12 posiciones es de persona moral y el de 13 de persona física
+  // (Art. 27 CFF): la tabla `empresas` no guarda el régimen fiscal.
+  const rfcEmp  = (empresa.rfc || '').replace(/[\s-]/g, '');
+  const regimen = rfcEmp.length === 12 ? 'PERSONA MORAL'
+                : rfcEmp.length === 13 ? 'PERSONA FÍSICA'
+                : 'NO ESPECIFICADO';
+
+  // ── 1 a 4. ENCABEZADO, FRANJA Y DATOS DEL TRABAJADOR ─────────────────────
+  const yReg = _rnEncabezado(doc, ml, mr, 'RECIBO DE NÓMINA', empresa, folio, fEmision);
+  _rnFranja(doc, ml, mr, yReg,
+    `LUGAR DE EXPEDICIÓN : ${(empresa.ciudad || '—').toUpperCase()}`,
+    `PERÍODO : ${(p.nombre || '—').toUpperCase()}`);
+  const yDat = yReg + 12;
+  _rnBloqueDatos(doc, ml, mr, yDat, [
+    ['TRABAJADOR :',    t.nombre],
+    ['RFC :',           t.rfc],
+    ['CURP :',          t.curp],
+    ['DEPARTAMENTO :',  t.departamento],
+    ['PUESTO :',        t.puesto],
+  ], [
+    ['NSS :',                t.nss],
+    ['DÍAS TRABAJADOS :',    recibo.dias_laborados],
+    ['SALARIO DIARIO :',     fmt(daily)],
+    ['FEC. DE PAGO :',       formatDateShort(p.fecha_pago || recibo.fecha_pago)],
+    ['FEC. INICIAL PAGO :',  formatDateShort(p.fecha_inicio)],
+    ['FEC. FINAL DE PAGO :', formatDateShort(p.fecha_fin)],
+  ]);
+
+  // ── 5. TABLA ÚNICA DE CONCEPTOS ──────────────────────────────────────────
+  // Percepciones y deducciones en la misma caja, cada importe en su columna,
+  // con la clave del catálogo del SAT al frente. Las claves son informativas
+  // —el recibo no está timbrado— pero son las mismas con las que se timbra.
+  const filas = [];
+  const _perc = (clave, concepto, detalle, monto) =>
+    filas.push([clave, clave, detalle ? `${concepto}  ·  ${detalle}` : concepto, _rnImp(monto), '']);
+  const _ded = (clave, concepto, detalle, monto) =>
+    filas.push([clave, clave, detalle ? `${concepto}  ·  ${detalle}` : concepto, '', _rnImp(monto)]);
+
+  _perc('001', 'SUELDOS, SALARIOS, RAYAS Y JORNALES',
+    `${recibo.dias_laborados} días × ${fmt(daily)}`, recibo.salario_base);
   if (parseFloat(recibo.monto_horas_extra||0) > 0)
-    percRows.push(['Horas extra', `${recibo.horas_extra} hrs`, fmt(recibo.monto_horas_extra)]);
+    _perc('019', 'HORAS EXTRA', `${recibo.horas_extra} hrs — Arts. 67 y 68 LFT`, recibo.monto_horas_extra);
   if (parseFloat(recibo.prima_dominical||0) > 0)
-    percRows.push(['Prima dominical', 'Art. 71 LFT', fmt(recibo.prima_dominical)]);
+    _perc('020', 'PRIMA DOMINICAL', 'Art. 71 LFT', recibo.prima_dominical);
   if (parseFloat(recibo.prima_festivo||0) > 0)
-    percRows.push(['Prima por día festivo trabajado',
+    _perc('038', 'PRIMA POR DÍA FESTIVO TRABAJADO',
       recibo.dias_festivo_trab ? `${recibo.dias_festivo_trab} días × ${fmt(daily)} × 2 — Art. 75 LFT` : 'Art. 75 LFT',
-      fmt(recibo.prima_festivo)]);
+      recibo.prima_festivo);
   // Art. 73 LFT — salario doble por laborar en el día de descanso semanal
   if (parseFloat(recibo.pago_descanso||0) > 0)
-    percRows.push(['Descanso semanal trabajado',
+    _perc('038', 'DESCANSO SEMANAL TRABAJADO',
       recibo.dias_descanso_trab ? `${recibo.dias_descanso_trab} días × ${fmt(daily)} × 2 — Art. 73 LFT` : 'Art. 73 LFT',
-      fmt(recibo.pago_descanso)]);
-  // Prima vacacional de los días gozados en el período. Entraba al subtotal
-  // pero no tenía renglón: la tabla no sumaba lo que declaraba abajo.
+      recibo.pago_descanso);
+  // Prima vacacional y aguinaldo entraban al subtotal pero no tenían renglón:
+  // la tabla no sumaba lo que declaraba abajo.
   if (parseFloat(recibo.prima_vacacional||0) > 0)
-    percRows.push(['Prima vacacional', 'Art. 80 LFT', fmt(recibo.prima_vacacional)]);
+    _perc('021', 'PRIMA VACACIONAL', 'Art. 80 LFT', recibo.prima_vacacional);
   if (parseFloat(recibo.aguinaldo_prop||0) > 0)
-    percRows.push(['Aguinaldo proporcional', 'Art. 87 LFT', fmt(recibo.aguinaldo_prop)]);
+    _perc('002', 'GRATIFICACIÓN ANUAL (AGUINALDO)', 'Art. 87 LFT', recibo.aguinaldo_prop);
   if (parseFloat(recibo.vales_despensa||0) > 0)
-    percRows.push(['Vales de despensa', 'Prestación', fmt(recibo.vales_despensa)]);
+    _perc('029', 'VALES DE DESPENSA', 'Previsión social — Art. 93 fr. VIII LISR', recibo.vales_despensa);
   if (parseFloat(recibo.bonos||0) > 0)
-    percRows.push(['Bono / Comisión', 'Período', fmt(recibo.bonos)]);
+    _perc('038', 'BONO / COMISIÓN', 'Período', recibo.bonos);
   // Previsión social: un renglón por prestación (premio de puntualidad, ayuda
   // de transporte…). Se excluyen vales y fondo de ahorro, que ya tienen su
   // propio renglón —el fondo como deducción— y se duplicarían.
-  const _psImpresa = (Array.isArray(recibo.prestaciones_detalle) ? recibo.prestaciones_detalle : [])
-    .filter(p => !['vales_despensa','fondo_ahorro'].includes(p.tipo));
-  let _psSuma = 0;
-  _psImpresa.forEach(p => {
-    const monto = parseFloat(p.montoAplicado ?? p.montoPeriodo ?? 0);
-    if (monto > 0) { _psSuma += monto; percRows.push([_labelPrestacion(p.tipo), 'Previsión social — Art. 93 fr. VIII LISR', fmt(monto)]); }
-  });
+  let psSuma = 0;
+  (Array.isArray(recibo.prestaciones_detalle) ? recibo.prestaciones_detalle : [])
+    .filter(ps => !['vales_despensa','fondo_ahorro'].includes(ps.tipo))
+    .forEach(ps => {
+      const monto = parseFloat(ps.montoAplicado ?? ps.montoPeriodo ?? 0);
+      if (monto > 0) {
+        psSuma += monto;
+        _perc(_RN_CLAVE_PRESTACION[ps.tipo] || '038',
+          String(_labelPrestacion(ps.tipo)).toUpperCase(),
+          'Previsión social — Art. 93 fr. VIII LISR', monto);
+      }
+    });
   // Respaldo si el recibo se generó sin el detalle (migración 18 sin aplicar):
   // se imprime el total para que la tabla siga cuadrando.
-  const _psTotal = parseFloat(recibo.otras_prestaciones||0);
-  if (_psTotal > 0 && _psSuma <= 0)
-    percRows.push(['Previsión social', 'Art. 93 fr. VIII LISR', fmt(_psTotal)]);
-  if (parseFloat(recibo.otros_ingresos||0) > 0)
-    percRows.push([
-      parseFloat(recibo.dias_incapacidad||0) > 0 ? 'Incapacidad a cargo del patrón' : 'Otros ingresos',
-      parseFloat(recibo.dias_incapacidad||0) > 0 ? 'Primeros 3 días — Art. 42 fr. II LFT / 96 LSS' : '—',
-      fmt(recibo.otros_ingresos)]);
+  const psTotal = parseFloat(recibo.otras_prestaciones||0);
+  if (psTotal > 0 && psSuma <= 0)
+    _perc('038', 'PREVISIÓN SOCIAL', 'Art. 93 fr. VIII LISR', psTotal);
+  if (parseFloat(recibo.otros_ingresos||0) > 0) {
+    const esIncap = parseFloat(recibo.dias_incapacidad||0) > 0;
+    _perc(esIncap ? '014' : '038',
+      esIncap ? 'SUBSIDIO POR INCAPACIDAD A CARGO DEL PATRÓN' : 'OTROS INGRESOS POR SALARIOS',
+      esIncap ? 'Primeros 3 días — Art. 42 fr. II LFT / 96 LSS' : '',
+      recibo.otros_ingresos);
+  }
 
-  doc.autoTable({
-    startY: y, margin:{ left:ml, right:mr },
-    head:[['PERCEPCIONES','Cálculo','Importe']],
-    body: percRows,
-    foot:[['SUBTOTAL PERCEPCIONES','', fmt(recibo.total_percepciones)]],
-    styles:{ fontSize:9, cellPadding:3 },
-    headStyles:{ fillColor:[39,174,96], textColor:[255,255,255], fontStyle:'bold', fontSize:8.5 },
-    footStyles:{ fillColor:[27,120,66], textColor:[255,255,255], fontStyle:'bold', fontSize:9.5 },
-    alternateRowStyles:{ fillColor:[240,255,244] },
-    columnStyles:{ 0:{ cellWidth:80, fontStyle:'bold' }, 1:{ cellWidth:64, textColor:[100,100,100] }, 2:{ cellWidth:32, halign:'right', fontStyle:'bold' } },
-    theme:'grid',
-  });
-  y = doc.lastAutoTable.finalY + 8;
-
-  // ── 4. TABLA DEDUCCIONES ─────────────────────────────────────────────────
-  const dedRows = [];
   if (parseFloat(recibo.monto_faltas||0) > 0)
-    dedRows.push(['Desc. por faltas', `${recibo.dias_falta} días × ${fmt(daily)}`, `-${fmt(recibo.monto_faltas)}`]);
+    _ded('020', 'AUSENCIA (FALTAS INJUSTIFICADAS)',
+      `${recibo.dias_falta} días × ${fmt(daily)}`, recibo.monto_faltas);
   if (parseFloat(recibo.monto_falta_justif||0) > 0)
-    dedRows.push(['Desc. faltas justificadas', `${recibo.dias_falta_justif} días × ${fmt(daily)}`, `-${fmt(recibo.monto_falta_justif)}`]);
+    _ded('020', 'AUSENCIA (FALTAS JUSTIFICADAS)',
+      `${recibo.dias_falta_justif} días × ${fmt(daily)}`, recibo.monto_falta_justif);
   if (parseFloat(recibo.monto_permiso_sin||0) > 0)
-    dedRows.push(['Desc. permiso sin goce', `${recibo.dias_permiso_sin} días`, `-${fmt(recibo.monto_permiso_sin)}`]);
+    _ded('020', 'AUSENCIA (PERMISO SIN GOCE DE SUELDO)',
+      `${recibo.dias_permiso_sin} días`, recibo.monto_permiso_sin);
   if (parseFloat(recibo.cuota_imss||0) > 0)
-    dedRows.push(['Cuota IMSS obrero', _detalleIMSSObrero(recibo), `-${fmt(recibo.cuota_imss)}`]);
+    _ded('001', 'SEGURIDAD SOCIAL (CUOTA OBRERA IMSS)', _detalleIMSSObrero(recibo), recibo.cuota_imss);
   if (parseFloat(recibo.isr_retenido||0) > 0)
-    dedRows.push(['ISR retenido', 'Art. 96 LISR 2026', `-${fmt(recibo.isr_retenido)}`]);
+    _ded('002', 'ISR RETENIDO', 'Art. 96 LISR 2026', recibo.isr_retenido);
   // Ajuste anual del Art. 97 LISR: entra a total_deducciones desde
   // ajuste_anual.js, así que sin este renglón el recibo de diciembre no cuadra.
   // Puede ser a cargo (positivo) o a favor del trabajador (negativo).
-  const _ajuste = parseFloat(recibo.ajuste_anual_isr||0);
-  if (_ajuste !== 0)
-    dedRows.push([
-      _ajuste > 0 ? 'Ajuste anual de ISR (a cargo)' : 'Ajuste anual de ISR (a favor)',
-      'Art. 97 LISR',
-      `${_ajuste > 0 ? '-' : '+'}${fmt(Math.abs(_ajuste))}`]);
+  const ajuste = parseFloat(recibo.ajuste_anual_isr||0);
+  if (ajuste !== 0)
+    filas.push(['002', '002',
+      `AJUSTE ANUAL DE ISR (${ajuste > 0 ? 'A CARGO' : 'A FAVOR DEL TRABAJADOR'})  ·  Art. 97 LISR`,
+      '', `${ajuste < 0 ? '-' : ''}${_rnImp(Math.abs(ajuste))}`]);
   if (parseFloat(recibo.fondo_ahorro_obrero||0) > 0)
-    dedRows.push(['Fondo de ahorro obrero', 'Art. 110 fr. IV LFT', `-${fmt(recibo.fondo_ahorro_obrero)}`]);
+    _ded('004', 'FONDO DE AHORRO (APORTACIÓN DEL TRABAJADOR)', 'Art. 110 fr. IV LFT', recibo.fondo_ahorro_obrero);
   if (parseFloat(recibo.prestamo_empresa||0) > 0)
-    dedRows.push(['Préstamo empresa', 'Art. 110 fr. I LFT', `-${fmt(recibo.prestamo_empresa)}`]);
+    _ded('017', 'ADEUDOS ADQUIRIDOS CON EL PATRÓN', 'Art. 110 fr. I LFT', recibo.prestamo_empresa);
   if (parseFloat(recibo.infonavit_descuento||0) > 0)
-    dedRows.push(['INFONAVIT', 'Art. 97 Ley INFONAVIT', `-${fmt(recibo.infonavit_descuento)}`]);
+    _ded('010', 'PAGO POR CRÉDITO DE VIVIENDA (INFONAVIT)', 'Art. 97 Ley INFONAVIT', recibo.infonavit_descuento);
   if (parseFloat(recibo.pension_alimenticia||0) > 0)
-    dedRows.push(['Pensión alimenticia', 'Art. 110 fr. V LFT', `-${fmt(recibo.pension_alimenticia)}`]);
+    _ded('007', 'PENSIÓN ALIMENTICIA', 'Art. 110 fr. V LFT', recibo.pension_alimenticia);
   (Array.isArray(recibo.descuentos_detalle) ? recibo.descuentos_detalle : []).forEach(d => {
     if (parseFloat(d.monto||0) > 0)
-      dedRows.push([d.descripcion || d.tipo, d.numero_credito ? `Núm. ${d.numero_credito}` : 'Art. 110 LFT', `-${fmt(d.monto)}`]);
+      _ded(/infonacot/i.test(String(d.tipo||'')) ? '011' : '004',
+        String(d.descripcion || d.tipo || 'DESCUENTO').toUpperCase(),
+        d.numero_credito ? `Núm. ${d.numero_credito}` : 'Art. 110 LFT', d.monto);
   });
   if (parseFloat(recibo.otras_deducciones||0) > 0)
-    dedRows.push(['Otras deducciones', recibo.notas || '—', `-${fmt(recibo.otras_deducciones)}`]);
-  if (!dedRows.length) dedRows.push(['Sin deducciones','','$0.00']);
+    _ded('004', 'OTRAS DEDUCCIONES', recibo.notas || '', recibo.otras_deducciones);
 
-  ck(dedRows.length * 10 + 50);
+  const yCaja = 187;                       // fondo fijo de la caja de conceptos
+  const wTipo = 15, wClave = 15, wImp = 29;
+  const wDesc = tw - wTipo - wClave - wImp * 2;
   doc.autoTable({
-    startY: y, margin:{ left:ml, right:mr },
-    head:[['DEDUCCIONES','Concepto','Importe']],
-    body: dedRows,
-    foot:[['SUBTOTAL DEDUCCIONES','', `-${fmt(recibo.total_deducciones)}`]],
-    styles:{ fontSize:9, cellPadding:3 },
-    headStyles:{ fillColor:[192,57,43], textColor:[255,255,255], fontStyle:'bold', fontSize:8.5 },
-    footStyles:{ fillColor:[120,30,20], textColor:[255,255,255], fontStyle:'bold', fontSize:9.5 },
-    alternateRowStyles:{ fillColor:[255,245,245] },
-    columnStyles:{ 0:{ cellWidth:80, fontStyle:'bold' }, 1:{ cellWidth:64, textColor:[100,100,100] }, 2:{ cellWidth:32, halign:'right', fontStyle:'bold' } },
+    startY: yDat + 6 * 4.7 + 3,
+    // `bottom` corta la tabla justo en el fondo de la caja: así los renglones
+    // que no caben se van a otra hoja en vez de invadir la banda de totales.
+    margin: { left:ml, right:mr, top:22, bottom: ph - yCaja },
+    head: [['TIPO','CLAVE','DESCRIPCIÓN','PERCEPCIONES','DEDUCCIONES']],
+    body: filas,
+    // El renglón va apretado a propósito: con más aire, un recibo con varias
+    // prestaciones y varios descuentos —que los hay— se partía en dos hojas y
+    // la segunda salía casi vacía.
+    styles: { font:'Roboto', fontSize:7.1, cellPadding:1.5, textColor:[30,30,30],
+              lineColor:_RN_LINEA, lineWidth:0.2, valign:'middle' },
+    headStyles: { font:'Roboto', fillColor:[255,255,255], textColor:[20,20,20],
+                  fontStyle:'bold', fontSize:7, halign:'center',
+                  lineColor:_RN_LINEA, lineWidth:0.2 },
+    columnStyles: {
+      0:{ cellWidth:wTipo,  halign:'center', textColor:[90,90,95] },
+      1:{ cellWidth:wClave, halign:'center', textColor:[90,90,95] },
+      2:{ cellWidth:wDesc },
+      3:{ cellWidth:wImp, halign:'right', fontStyle:'bold' },
+      4:{ cellWidth:wImp, halign:'right', fontStyle:'bold' },
+    },
+    didDrawPage: (data) => {
+      // Si los conceptos se van a una segunda hoja, ésta abre identificada: una
+      // hoja suelta con puros importes y sin folio ni nombre no prueba nada.
+      if (data.pageNumber > 1) {
+        doc.setFont('Roboto','bold'); doc.setFontSize(7.5); doc.setTextColor(..._RN_AZUL);
+        doc.text(`RECIBO ${folio} — CONTINUACIÓN`, ml, 15);
+        const ref = `${t.nombre || ''}  ·  ${p.nombre || ''}`;
+        doc.setFont('Roboto','normal'); doc.setTextColor(60,60,65);
+        _rnAjustarFuente(doc, ref, 120, 7.5, 5.5);
+        doc.text(ref, pw - mr, 15, { align:'right' });
+        doc.setDrawColor(..._RN_LINEA); doc.setLineWidth(0.3);
+        doc.line(ml, 17.5, pw - mr, 17.5);
+      }
+      // La caja llega siempre al mismo alto —en todas las hojas, no sólo en la
+      // última—: si sobran renglones se prolongan las líneas de las columnas
+      // hasta el fondo, como en el formato CFDI impreso. Sin esto, la hoja que
+      // no lleva totales cerraba con la tabla al aire.
+      const yFin = data.cursor.y;
+      if (yFin < yCaja) {
+        doc.setDrawColor(..._RN_LINEA); doc.setLineWidth(0.2);
+        [ml, ml+wTipo, ml+wTipo+wClave, ml+wTipo+wClave+wDesc, pw-mr-wImp, pw-mr]
+          .forEach(x => doc.line(x, yFin, x, yCaja));
+        doc.line(ml, yCaja, pw - mr, yCaja);
+      }
+    },
     theme:'grid',
   });
-  y = doc.lastAutoTable.finalY + 10;
 
-  // ── 5. NETO A PAGAR ──────────────────────────────────────────────────────
-  ck(30);
-  doc.setFillColor(15,20,40);
-  doc.rect(ml, y, tw, 22, 'F');
-  doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(180,185,200);
-  doc.text('NETO A PAGAR', pw/2, y+7, { align:'center' });
-  doc.setFontSize(16); doc.setTextColor(21,128,61);
-  doc.text(`${fmt(recibo.neto_pagar)}   (${montoEnLetras(recibo.neto_pagar)})`, pw/2, y+17, { align:'center' });
-  y += 30;
+  // ── 6. IMPORTE CON LETRA ─────────────────────────────────────────────────
+  const yBanda = 194;
+  const letras = `( ${montoEnLetras(recibo.neto_pagar)} )`;
+  doc.setFont('Roboto','bold'); doc.setTextColor(35,35,35);
+  _rnAjustarFuente(doc, letras, 104, 8, 5.8);
+  doc.text(letras, pw - mr - 82, yBanda - 2.5, { align:'right' });
 
-  // ── 6. ACUMULADOS AÑO ────────────────────────────────────────────────────
-  // El acumulado del ejercicio lo calcula _getNominaData sumando los recibos
-  // anteriores del mismo trabajador. Antes se caía siempre al importe de ESTE
-  // período —las columnas acum_* nunca han existido— y el recibo declaraba
-  // como acumulado anual una cifra quincenal. La vista en pantalla ya avisaba
-  // de ello; el documento firmado, no.
-  const _hayAcum = recibo.acum_percepciones != null;
-  ck(28);
-  doc.autoTable({
-    startY: y, margin:{ left:ml, right:mr },
-    head:[[_hayAcum ? 'Acumulado del ejercicio' : 'Importes de este período',
-           'Percibido','ISR retenido','IMSS obrero']],
-    body: [[
-      _hayAcum ? String(recibo.acum_anio || new Date(p.fecha_fin + 'T00:00:00').getFullYear())
-               : `${formatDateShort(p.fecha_inicio)} – ${formatDateShort(p.fecha_fin)}`,
-      fmt(_hayAcum ? recibo.acum_percepciones : recibo.total_percepciones),
-      fmt(_hayAcum ? recibo.acum_isr         : recibo.isr_retenido),
-      fmt(_hayAcum ? recibo.acum_imss        : recibo.cuota_imss),
-    ]],
-    styles:{ fontSize:8, cellPadding:2.5, textColor:[100,100,100] },
-    headStyles:{ fillColor:[70,70,90], textColor:[200,200,210], fontStyle:'bold', fontSize:7.5 },
-    theme:'grid',
-  });
-  y = doc.lastAutoTable.finalY + 10;
+  // ── 7. CAJA DE TOTALES ───────────────────────────────────────────────────
+  // El ISR va en su propio renglón, como en el CFDI: "DEDUCCIONES" son las
+  // demás. El ajuste anual es ISR, así que suma con la retención y no con
+  // ellas; de otro modo los cuatro renglones no darían el neto.
+  const retISR   = parseFloat(recibo.isr_retenido||0) + ajuste;
+  const otrasDed = parseFloat(recibo.total_deducciones||0) - retISR;
+  _rnCajaTotales(doc, mr, yBanda, [
+    ['PERCEPCIONES :',  recibo.total_percepciones],
+    ['DEDUCCIONES :',   otrasDed],
+    ['- RET ISR :',     retISR],
+    ['NETO RECIBIDO :', recibo.neto_pagar],
+  ], 'NETO RECIBIDO :');
 
-  // ── 7. DECLARACIÓN LEGAL ─────────────────────────────────────────────────
-  ck(22);
-  const decl = `El trabajador declara haber recibido la cantidad señalada como neto a pagar, en conformidad con los conceptos detallados en el presente recibo, conforme a los Artículos 82, 88 y 132 fracción VII de la Ley Federal del Trabajo.`;
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(120,120,120);
-  const dl = doc.splitTextToSize(decl, tw);
-  ck(dl.length * 4.5 + 4);
-  doc.text(dl, ml, y); y += dl.length * 4.5 + 8;
-
-  // ── 8. PLACEHOLDER CFDI ─────────────────────────────────────────────────
-  ck(22);
-  doc.setDrawColor(180,180,180); doc.setLineWidth(0.3);
-  doc.setLineDash([2,2]);
-  doc.rect(ml, y, tw, 16);
+  // ── 8. QR Y DATOS DE PAGO ────────────────────────────────────────────────
+  // El QR de un CFDI apunta al servicio de verificación del SAT y necesita el
+  // UUID; sin timbre no hay nada que verificar, así que el recuadro queda
+  // reservado en vez de imprimir un código que no lleva a ninguna parte.
+  doc.setDrawColor(170,173,182); doc.setLineWidth(0.3); doc.setLineDash([1.2,1.2]);
+  doc.rect(ml, yBanda, 26, 26);
   doc.setLineDash([]);
-  doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(170,170,170);
-  doc.text('Timbrado CFDI — Próximamente (Art. 99 Fracc. III LISR)', pw/2, y+9, { align:'center' });
-  y += 24;
+  doc.setFont('Roboto','normal'); doc.setFontSize(5.8); doc.setTextColor(125,128,138);
+  doc.text(['CÓDIGO QR DE', 'VERIFICACIÓN SAT', '(al timbrar el CFDI)'], ml + 13, yBanda + 11.5, { align:'center' });
 
-  // ── 9. FIRMAS ────────────────────────────────────────────────────────────
-  ck(50);
-  y += 4;
-  const colW = tw/2 - 5;
-  const cf1 = ml, cf2 = ml + colW + 10;
-  doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
-  doc.line(cf1, y+18, cf1+colW, y+18);
-  doc.line(cf2, y+18, cf2+colW, y+18);
-  doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRÓN / REPRESENTANTE', cf1+colW/2, y+23, {align:'center'});
-  doc.text('EL TRABAJADOR',             cf2+colW/2, y+23, {align:'center'});
-  doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
-  doc.text(empresa.nombre||'', cf1+colW/2, y+28, {align:'center'});
-  if (empresa.representante) doc.text(empresa.representante, cf1+colW/2, y+32, {align:'center'});
-  doc.text(t.nombre||'', cf2+colW/2, y+28, {align:'center'});
+  const xPago = ml + 31;
+  const pagos = [
+    ['MÉTODO DE PAGO :',    String(recibo.forma_pago || 'Depósito').toUpperCase()],
+    ['CTA. BANCARIA :',     recibo.cuenta_bancaria || 'NO IDENTIFICADA'],
+    ['RÉGIMEN :',           regimen],
+    ['ESTADO DEL RECIBO :', String(recibo.estado || 'borrador').toUpperCase()],
+  ];
+  pagos.forEach((f, i) => {
+    const yF = yBanda + 4.5 + i * 5;
+    doc.setFont('Roboto','normal'); doc.setFontSize(7); doc.setTextColor(95,95,100);
+    doc.text(f[0], xPago, yF);
+    doc.setFont('Roboto','bold'); doc.setTextColor(25,25,25);
+    _rnAjustarFuente(doc, f[1], 48, 7.6, 5.5);
+    doc.text(f[1], xPago + 30, yF);
+  });
 
-  _footerFolio(doc, ml, mr, folio, empresa.nombre);
+  // ── 9. ACUMULADO DEL EJERCICIO ───────────────────────────────────────────
+  // Las columnas acum_* sólo traen dato cuando _getNominaData suma los recibos
+  // anteriores del trabajador. Si vienen en cero se rotula lo que realmente es
+  // —el importe de este período— en vez de llamarle acumulado del año.
+  const hayAcum  = parseFloat(recibo.acum_percepciones || 0) > 0;
+  const anioAcum = recibo.acum_anio || (p.fecha_fin ? String(p.fecha_fin).slice(0,4) : new Date().getFullYear());
+  const acumTxt  = hayAcum
+    ? `ACUMULADO DEL EJERCICIO ${anioAcum} :  percibido ${fmt(recibo.acum_percepciones)}  ·  ISR retenido ${fmt(recibo.acum_isr||0)}  ·  IMSS obrero ${fmt(recibo.acum_imss||0)}`
+    : `IMPORTES DE ESTE PERÍODO (${formatDateShort(p.fecha_inicio)} – ${formatDateShort(p.fecha_fin)}) :  percibido ${fmt(recibo.total_percepciones)}  ·  ISR retenido ${fmt(recibo.isr_retenido||0)}  ·  IMSS obrero ${fmt(recibo.cuota_imss||0)}`;
+  doc.setFont('Roboto','normal'); doc.setTextColor(85,85,90);
+  _rnAjustarFuente(doc, acumTxt, tw, 7, 5.5);
+  doc.text(acumTxt, ml, yBanda + 31);
+
+  // ── 10. DECLARACIÓN DEL TRABAJADOR ───────────────────────────────────────
+  let yDecl = yBanda + 37;
+  doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+  doc.text('DECLARACIÓN DEL TRABAJADOR', ml, yDecl); yDecl += 3.6;
+  doc.setFont('Roboto','normal'); doc.setFontSize(6.8); doc.setTextColor(75,75,80);
+  const decl = `El trabajador declara haber recibido la cantidad señalada como neto recibido, en conformidad con los conceptos detallados en el presente recibo, conforme a los Artículos 82, 88 y 132 fracción VII de la Ley Federal del Trabajo. Este documento es el comprobante interno del pago (Arts. 101 y 132 fr. VII LFT): no es un CFDI de nómina ni su representación impresa, y el timbrado ante el SAT (Art. 99 fr. III LISR) lo realiza el proveedor autorizado de certificación de la empresa.`;
+  doc.text(doc.splitTextToSize(decl, tw), ml, yDecl);
+
+  // ── 11. FIRMAS ───────────────────────────────────────────────────────────
+  const yFir = 251;
+  const colW = tw / 2 - 14;
+  const xf1  = ml + 6, xf2 = pw - mr - 6 - colW;
+  doc.setDrawColor(120,120,125); doc.setLineWidth(0.3);
+  doc.line(xf1, yFir, xf1 + colW, yFir);
+  doc.line(xf2, yFir, xf2 + colW, yFir);
+  doc.setFont('Roboto','bold'); doc.setFontSize(7.2); doc.setTextColor(30,30,30);
+  doc.text('EL PATRÓN / REPRESENTANTE', xf1 + colW/2, yFir + 4, { align:'center' });
+  doc.text('EL TRABAJADOR',             xf2 + colW/2, yFir + 4, { align:'center' });
+  doc.setFont('Roboto','normal'); doc.setTextColor(85,85,90);
+  _rnAjustarFuente(doc, empresa.nombre || '', colW, 7, 5.5);
+  doc.text(empresa.nombre || '', xf1 + colW/2, yFir + 8, { align:'center' });
+  if (empresa.representante) {
+    _rnAjustarFuente(doc, empresa.representante, colW, 7, 5.5);
+    doc.text(empresa.representante, xf1 + colW/2, yFir + 11.6, { align:'center' });
+  }
+  _rnAjustarFuente(doc, t.nombre || '', colW, 7, 5.5);
+  doc.text(t.nombre || '', xf2 + colW/2, yFir + 8, { align:'center' });
+
+  _rnPieRecibo(doc, ml, mr, folio, empresa.nombre, { yNotaContinua: 195 });
 
   return doc.output('blob');
+}
+
+/**
+ * Pie del recibo, en todas las páginas: la franja de leyendas del formato CFDI
+ * más el folio y la numeración. La del centro dice lo que el documento es hoy
+ * —comprobante interno— y no "representación impresa de un CFDI", que es lo
+ * que diría un recibo ya timbrado.
+ *
+ * `opts.yNotaContinua` sólo aplica al recibo de nómina, cuya caja de conceptos
+ * termina a un alto fijo y deja el hueco de la banda de totales vacío en las
+ * hojas que no la llevan. En un documento que fluye no hay hueco que rotular
+ * y la nota caería encima del texto, así que se omite.
+ */
+function _rnPieRecibo(doc, ml, mr, folio, razonSocial, opts = {}) {
+  const pw = doc.internal.pageSize.getWidth();
+  const ph = doc.internal.pageSize.getHeight();
+  const total = doc.getNumberOfPages();
+  const yNotaContinua = opts.yNotaContinua;
+  const leyenda = opts.leyenda || 'Comprobante interno de pago de nómina — pendiente de timbrado CFDI';
+  // Las de los extremos también se ajustan: "efectos fiscales al timbrar" no
+  // dice nada en un documento que nunca se timbra, como la lista de la raya o
+  // un resguardo de herramienta.
+  const leyendaIzq = opts.leyendaIzq || 'Pago en una sola exhibición';
+  const leyendaDer = opts.leyendaDer || 'Efectos fiscales al timbrar';
+  for (let i = 1; i <= total; i++) {
+    doc.setPage(i);
+    // Las hojas anteriores a la de las firmas se rubrican, para que no puedan
+    // sustituirse sin que se note (Arts. 804 y 805 LFT).
+    if (i < total) {
+      const mid = ml + (pw - ml - mr) / 2;
+      if (yNotaContinua) {
+        doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+        doc.text('LOS TOTALES Y LAS FIRMAS CONTINÚAN EN LA HOJA SIGUIENTE', pw/2, yNotaContinua, { align:'center' });
+      }
+      doc.setDrawColor(190,190,195); doc.setLineWidth(0.25);
+      doc.line(ml, ph - 19, ml + 36, ph - 19);
+      doc.line(mid + 6, ph - 19, mid + 42, ph - 19);
+      doc.setFont('Roboto','normal'); doc.setFontSize(6); doc.setTextColor(150,150,155);
+      doc.text('Rúbrica PATRÓN', ml, ph - 16.5);
+      doc.text('Rúbrica TRABAJADOR', mid + 6, ph - 16.5);
+    }
+    doc.setDrawColor(..._RN_LINEA); doc.setLineWidth(0.3);
+    doc.line(ml, ph - 13, pw - mr, ph - 13);
+    doc.setFont('Roboto','normal'); doc.setFontSize(6.8);
+    doc.setTextColor(..._RN_AZUL);
+    doc.text(leyendaIzq, ml, ph - 9.2);
+    doc.text(leyendaDer, pw - mr, ph - 9.2, { align:'right' });
+    doc.setTextColor(45,45,50);
+    doc.text(leyenda, pw/2, ph - 9.2, { align:'center' });
+    doc.setFontSize(6); doc.setTextColor(150,150,155);
+    doc.text(`Folio ${folio}  |  Página ${i} de ${total}  |  ${razonSocial || ''}`, pw/2, ph - 4.8, { align:'center' });
+  }
 }
 
 // ─── HELPERS PDF ──────────────────────────────────────────────────────────────
@@ -1852,90 +2132,45 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'letter' });
   _registrarFuenteRoboto(doc);
-  const ml = 25, mr = 25;
+  const ml = 12, mr = 12;
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
   const tw = pw - ml - mr;
 
-  const isLiq  = result.type === 'liquidacion';
-  // Gratificación por terminación (migración 38): va en su propio bloque, no
+  const isLiq = result.type === 'liquidacion';
+  // Gratificación por terminación (migración 38): va en su propia sección, no
   // mezclada con las prestaciones de ley, para que quede claro qué se paga por
-  // obligación y qué por acuerdo. Si no hay, el recibo sale idéntico al de antes.
+  // obligación y qué por acuerdo. Si no hay, el recibo sale sin esa sección.
   const grat       = Math.max(0, parseFloat(result.gratificacion) || 0);
   const totalPagar = result.totalPagar ?? result.total;
-  const tipo   = isLiq ? 'LIQUIDACIÓN' : (grat > 0 ? 'FINIQUITO Y GRATIFICACIÓN' : 'FINIQUITO');
-  const folio  = `${isLiq ? 'LIQ' : 'FIN'}-${Date.now().toString().slice(-6)}`;
-  let y        = 0;
+  const tipo  = isLiq ? 'LIQUIDACIÓN' : (grat > 0 ? 'FINIQUITO Y GRATIFICACIÓN' : 'FINIQUITO');
+  const folio = `${isLiq ? 'LIQ' : 'FIN'}-${Date.now().toString().slice(-6)}`;
 
-  // ── helper: salto de página si no cabe ──────────────────────────────────
-  const ck = (n = 20) => { if (y + n > ph - 20) { doc.addPage(); y = 22; } };
+  const _p2   = (n) => String(n).padStart(2, '0');
+  const ahora = new Date();
+  const fEmision = `${_p2(ahora.getDate())}/${_p2(ahora.getMonth()+1)}/${ahora.getFullYear()} ${_p2(ahora.getHours())}:${_p2(ahora.getMinutes())}`;
 
-  // ══════════════════════════════════════════════════════════════════════
-  // 1. ENCABEZADO
-  // ══════════════════════════════════════════════════════════════════════
-  // Banda oscura
-  doc.setFillColor(15, 20, 40);
-  doc.rect(0, 0, pw, 36, 'F');
-  // Razón Social dorada
-  doc.setFont('Roboto','bold'); doc.setFontSize(12); doc.setTextColor(21,128,61);
-  doc.text(empresa.nombre, pw/2, 11, { align:'center' });
-  // RFC + domicilio
-  doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(180,185,200);
-  const subhdr = [empresa.rfc, empresa.domicilio || empresa.ciudad].filter(Boolean).join('  |  ');
-  doc.text(subhdr, pw/2, 18, { align:'center' });
-  // Título del documento
-  doc.setFontSize(11); doc.setFont('Roboto','bold'); doc.setTextColor(255,255,255);
-  doc.text(`RECIBO DE ${tipo}`, pw/2, 30, { align:'center' });
-  y = 42;
+  // Por debajo de esta Y está la banda del pie: leyendas, folio y las rúbricas
+  // de las hojas intermedias.
+  const yTope = ph - 26;
 
-  // Folio a la derecha
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(120,120,120);
-  doc.text(`Folio: ${folio}`, pw - mr, y, { align:'right' });
-  y += 8;
+  // Cinta de continuación: la lleva cualquier hoja posterior a la primera, la
+  // abra la tabla o la abra un bloque de texto. Una hoja de firmas sin folio ni
+  // nombre no prueba de qué recibo es.
+  const strip = () => {
+    doc.setFont('Roboto','bold'); doc.setFontSize(7.5); doc.setTextColor(..._RN_AZUL);
+    doc.text(`RECIBO ${folio} — CONTINUACIÓN`, ml, 15);
+    const ref = `${trab.nombre || ''}  ·  BAJA ${formatDateShort(trab.fecha_baja)}`;
+    doc.setFont('Roboto','normal'); doc.setTextColor(60,60,65);
+    _rnAjustarFuente(doc, ref, 120, 7.5, 5.5);
+    doc.text(ref, pw - mr, 15, { align:'right' });
+    doc.setDrawColor(..._RN_LINEA); doc.setLineWidth(0.3);
+    doc.line(ml, 17.5, pw - mr, 17.5);
+  };
+  const ck = (n = 20) => { if (y + n > yTope) { doc.addPage(); strip(); y = 24; } };
 
   // ══════════════════════════════════════════════════════════════════════
-  // 2. BLOQUE DE PARTES (2 columnas con línea divisoria central)
-  // ══════════════════════════════════════════════════════════════════════
-  const mid  = pw / 2;
-  const colW = mid - ml - 4;
-  const rowH = 44;
-
-  doc.setFillColor(248, 248, 252);
-  doc.rect(ml, y, tw, rowH, 'F');
-  doc.setDrawColor(220,220,220); doc.setLineWidth(0.3);
-  doc.rect(ml, y, tw, rowH);
-  doc.line(mid, y, mid, y + rowH);  // separador vertical
-
-  // Etiquetas
-  doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(150,150,150);
-  doc.text('EL PATRÓN', ml + 3, y + 5);
-  doc.text('EL TRABAJADOR', mid + 3, y + 5);
-
-  // Patrón
-  doc.setFont('Roboto','bold'); doc.setFontSize(9.5); doc.setTextColor(20,20,20);
-  const patronLines = doc.splitTextToSize(empresa.nombre, colW - 4);
-  doc.text(patronLines, ml + 3, y + 11);
-  let yp = y + 11 + patronLines.length * 5;
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(80,80,80);
-  if (empresa.rfc)          { doc.text(`RFC: ${empresa.rfc}`,          ml+3, yp); yp += 4.5; }
-  if (empresa.representante){ doc.text(`Rep.: ${empresa.representante}`,ml+3, yp); yp += 4.5; }
-  if (empresa.domicilio)    { const dl2 = doc.splitTextToSize(empresa.domicilio, colW-4); doc.text(dl2, ml+3, yp); }
-
-  // Trabajador
-  doc.setFont('Roboto','bold'); doc.setFontSize(9.5); doc.setTextColor(20,20,20);
-  doc.text(trab.nombre, mid + 3, y + 11);
-  let yw = y + 17;
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(80,80,80);
-  if (trab.rfc)        { doc.text(`RFC: ${trab.rfc}`,          mid+3, yw); yw += 4.2; }
-  if (trab.curp)       { doc.text(`CURP: ${trab.curp}`,        mid+3, yw); yw += 4.2; }
-  if (trab.nss)        { doc.text(`NSS: ${trab.nss}`,          mid+3, yw); yw += 4.2; }
-  if (trab.puesto)     { doc.text(`Puesto: ${trab.puesto}`,     mid+3, yw); yw += 4.2; }
-  if (trab.departamento){ doc.text(`Área: ${trab.departamento}`, mid+3, yw); }
-
-  y += rowH + 10;
-
-  // ══════════════════════════════════════════════════════════════════════
-  // 3. DATOS DE LA RELACIÓN LABORAL
+  // 1. ENCABEZADO, FRANJA Y DATOS DE LA RELACIÓN LABORAL
   // ══════════════════════════════════════════════════════════════════════
   // La zona y el importe salen del salario mínimo con que REALMENTE se calculó,
   // no de literales: el recibo se firma y antes imprimía cifras de 2025.
@@ -1943,151 +2178,177 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   const smgLabel    = (smgFrontera !== null && result.smg === smgFrontera)
     ? `Frontera Norte (${fmt(result.smg)})`
     : `Área General (${fmt(result.smg)})`;
-  const topeLabel   = fmt(2 * result.smg);
-  const periodoMap  = { mensual:'Mensual', quincenal:'Quincenal', semanal:'Semanal' };
-  const periodoLbl  = periodoMap[result.periodoSalario] || result.periodoSalario || 'Mensual';
-  const centroTrab  = sucursal?.nombre || 'Matriz';
-  const ciudadTrab  = sucursal?.ciudad || empresa.ciudad || '';
+  const periodoMap = { mensual:'MENSUAL', quincenal:'QUINCENAL', semanal:'SEMANAL' };
+  const periodoLbl = periodoMap[result.periodoSalario] || String(result.periodoSalario || 'MENSUAL').toUpperCase();
+  const centroTrab = sucursal?.nombre || 'Matriz';
+  const ciudadTrab = sucursal?.ciudad || empresa.ciudad || '';
+  const anioBaja   = new Date(trab.fecha_baja + 'T00:00:00').getFullYear();
 
-  doc.autoTable({
-    startY: y, margin: { left:ml, right:mr },
-    body: [
-      ['Fecha de ingreso',          npDate(trab.fecha_ingreso+'T00:00:00'),
-       'Fecha de baja',             npDate(trab.fecha_baja+'T00:00:00')],
-      // "0.4521" es el número con el que se calcula, no el que el trabajador
-      // puede verificar. Se imprime la antigüedad en años y meses, que es lo
-      // que él sabe contar contra sus fechas de ingreso y baja.
-      ['Antigüedad',                 _antiguedadTexto(result),
-       'Años completos',             String(result.completed)],
-      [`Salario ${periodoLbl.toLowerCase()}`, fmt(trab.salario_mensual || result.salario),
-       'Periodo de pago',           periodoLbl],
-      ['Salario diario',            fmt(result.daily),
-       'SDI (Sal. Diario Integrado)',fmt(result.sdi)],
-      ['Zona SMG',                  smgLabel,
-       'Tope prima antigüedad',     topeLabel],
-      ['Días laborados (total)',    `${result.diasLaborados} días`,
-       `Días laborados en ${new Date(trab.fecha_baja+'T00:00:00').getFullYear()}`, `${result.diasEnAnio} días`],
-      ['Centro de trabajo',         centroTrab,
-       'Ciudad',                    ciudadTrab],
-    ],
-    styles:      { fontSize:8, cellPadding:2.8, textColor:[50,50,50] },
-    headStyles:  { fillColor:[15,36,56], textColor:[21,128,61] },
-    alternateRowStyles: { fillColor:[248,248,252] },
-    // 44+39+44+38 = 165 mm. Sumaban 168 y autoTable tenía que estrechar las
-    // columnas 2 mm por su cuenta; con 165 el ajuste baja a 0.9 mm, que es el
-    // mínimo medido (por debajo vuelve a subir: el contenido ya no cabe).
-    columnStyles:{ 0:{ fontStyle:'bold', cellWidth:44 }, 1:{ cellWidth:39 },
-                   2:{ fontStyle:'bold', cellWidth:44 }, 3:{ cellWidth:38 } },
-    theme: 'grid',
-  });
-  y = doc.lastAutoTable.finalY + 10;
+  const yReg = _rnEncabezado(doc, ml, mr, `RECIBO DE ${tipo}`, empresa, folio, fEmision);
+  _rnFranja(doc, ml, mr, yReg,
+    `LUGAR DE EXPEDICIÓN : ${(ciudadTrab || '—').toUpperCase()}`,
+    `FECHA DE EXPEDICIÓN : ${formatDateShort(trab.fecha_baja)}`);
+  let y = _rnBloqueDatos(doc, ml, mr, yReg + 12, [
+    ['TRABAJADOR :',        trab.nombre],
+    ['RFC :',               trab.rfc],
+    ['CURP :',              trab.curp],
+    ['NSS :',               trab.nss],
+    ['PUESTO :',            trab.puesto],
+    ['DEPARTAMENTO :',      trab.departamento],
+    ['CENTRO DE TRABAJO :', centroTrab],
+  ], [
+    ['FEC. DE INGRESO :',   formatDateShort(trab.fecha_ingreso)],
+    ['FEC. DE BAJA :',      formatDateShort(trab.fecha_baja)],
+    ['ANTIGÜEDAD :',        `${result.completed} año(s)  ·  ${result.frac.toFixed(4)} en fracción`],
+    [`SALARIO ${periodoLbl} :`, fmt(trab.salario_mensual || result.salario)],
+    ['SALARIO DIARIO :',    fmt(result.daily)],
+    ['SDI :',               fmt(result.sdi)],
+    ['ZONA SMG :',          smgLabel],
+    ['DÍAS LABORADOS :',    `${result.diasLaborados} (${result.diasEnAnio} en ${anioBaja})`],
+  ]) + 3;
 
   // ══════════════════════════════════════════════════════════════════════
-  // 4. TABLA DE CONCEPTOS — con fundamento y periodo de devengo de cada uno
+  // 2. TABLA DE CONCEPTOS — clave del SAT, fundamento, periodo de devengo y
+  //    cálculo de cada uno. La gratificación va en la misma caja pero bajo su
+  //    propio encabezado de sección: lo que se paga por obligación y lo que se
+  //    paga por acuerdo tienen que poder leerse por separado.
   // ══════════════════════════════════════════════════════════════════════
+  const filas = [];
+  const seccion = (txt) => filas.push([{ content: txt, colSpan: 6, styles: {
+    fontStyle:'bold', fontSize:7, fillColor:[240,242,247], textColor:_RN_NAVY } }]);
+  const concepto = (it, claveForzada) => {
+    const clave = claveForzada || _RN_CLAVE_BAJA[it.fundamento] || '038';
+    filas.push([clave, clave,
+      it.fundamento ? `${String(it.name).toUpperCase()}  ·  ${it.fundamento}` : String(it.name).toUpperCase(),
+      it.periodo || '', it.calc || '', _rnImp(it.amount)]);
+  };
+
+  if (grat > 0) seccion('I. PRESTACIONES DE LEY (LEY FEDERAL DEL TRABAJO)');
+  // Sin la arrow, forEach pasaría el índice como clave forzada.
+  result.items.forEach(it => concepto(it));
   if (grat > 0) {
-    doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(50,50,50);
-    doc.text('I. PRESTACIONES DE LEY', ml, y); y += 5;
+    filas.push([{ content:'SUBTOTAL PRESTACIONES DE LEY', colSpan:5,
+                  styles:{ halign:'right', fontStyle:'bold' } },
+                { content:_rnImp(result.total), styles:{ halign:'right', fontStyle:'bold' } }]);
+    seccion('II. GRATIFICACIÓN POR TERMINACIÓN (POR ACUERDO DE LAS PARTES)');
+    concepto({
+      name: 'Gratificación por terminación de la relación laboral',
+      fundamento: 'Por acuerdo de las partes — no es prestación de ley',
+      periodo: '—',
+      calc: result.gratificacionDias
+        ? `${result.gratificacionDias} días × ${fmt(result.gratificacionBase === 'sdi' ? result.sdi : result.daily)} (${result.gratificacionBase === 'sdi' ? 'SDI' : 'salario diario'})`
+        : 'Monto acordado entre las partes',
+      amount: grat,
+    // Clave 023 (pagos por separación): la gratificación se timbra por lo que
+    // es, no por el concepto de ley al que se parezca su cálculo.
+    }, '023');
   }
 
+  const wT = 13, wC = 13, wImp = 29.9, wPer = 36, wCal = 45;
   doc.autoTable({
-    startY: y, margin: { left:ml, right:mr },
-    head: [['Concepto', 'Periodo', 'Cálculo', 'Importe']],
-    body: result.items.map(item => [
-      item.fundamento ? `${item.name} (${item.fundamento})` : item.name,
-      item.periodo || '',
-      item.calc,
-      fmt(item.amount),
-    ]),
-    // Solo en la última página: si la tabla se parte, repetir el total en cada
-    // hoja hace parecer que hay dos sumas distintas.
-    foot: [['', '', grat > 0 ? 'SUBTOTAL PRESTACIONES DE LEY' : 'TOTAL', fmt(result.total)]],
-    showFoot: 'lastPage',
-    styles:      { fontSize:8.3, cellPadding:3, textColor:[40,40,40] },
-    headStyles:  { fillColor:[15,36,56], textColor:[21,128,61], fontStyle:'bold', fontSize:8.5 },
-    footStyles:  { fillColor:[15,36,56], textColor:[21,128,61], fontStyle:'bold', fontSize:11 },
-    alternateRowStyles: { fillColor:[248,248,252] },
-    // 52+34+50+29 = 165 mm, el reparto que menos obliga a autoTable a estrechar
-    // las columnas por su cuenta (ver la tabla de arriba). Sumaban 166.
-    columnStyles:{
-      0:{ cellWidth:52, fontStyle:'bold' },
-      1:{ cellWidth:34, textColor:[100,100,100], fontSize:7.3 },
-      2:{ cellWidth:50, textColor:[100,100,100], fontSize:7.8 },
-      3:{ cellWidth:29, halign:'right', fontStyle:'bold' },
+    startY: y,
+    margin: { left:ml, right:mr, top:22, bottom:26 },
+    head: [['TIPO','CLAVE','DESCRIPCIÓN Y FUNDAMENTO','PERÍODO DE DEVENGO','CÁLCULO','IMPORTE']],
+    body: filas,
+    styles: { font:'Roboto', fontSize:7.1, cellPadding:1.5, textColor:[30,30,30],
+              lineColor:_RN_LINEA, lineWidth:0.2, valign:'middle' },
+    headStyles: { font:'Roboto', fillColor:[255,255,255], textColor:[20,20,20],
+                  fontStyle:'bold', fontSize:7, halign:'center',
+                  lineColor:_RN_LINEA, lineWidth:0.2 },
+    columnStyles: {
+      0:{ cellWidth:wT, halign:'center', textColor:[90,90,95] },
+      1:{ cellWidth:wC, halign:'center', textColor:[90,90,95] },
+      2:{ cellWidth: tw - wT - wC - wPer - wCal - wImp },
+      3:{ cellWidth:wPer, fontSize:6.6, textColor:[95,95,100] },
+      4:{ cellWidth:wCal, fontSize:6.6, textColor:[95,95,100] },
+      5:{ cellWidth:wImp, halign:'right', fontStyle:'bold' },
     },
-    theme: 'grid',
     didParseCell: (data) => {
-      // Resaltar conceptos con importe 0 en gris
-      if (data.section === 'body' && data.column.index === 3 && data.cell.raw === fmt(0)) {
-        data.cell.styles.textColor = [180,180,180];
+      // Los conceptos en cero se atenúan: están para que se vea que se
+      // consideraron y salieron en $0, no para competir con los que sí pagan.
+      if (data.section === 'body' && data.column.index === 5 && data.cell.raw === _rnImp(0)) {
+        data.cell.styles.textColor = [175,175,180];
       }
     },
+    didDrawPage: (data) => { if (data.pageNumber > 1) strip(); },
+    theme:'grid',
   });
-  y = doc.lastAutoTable.finalY + 12;
+  y = doc.lastAutoTable.finalY + 5;
 
-  // ── 4-bis. GRATIFICACIÓN POR TERMINACIÓN (bloque separado) ─────────────
+  // ══════════════════════════════════════════════════════════════════════
+  // 3. IMPORTE CON LETRA Y CAJA DE TOTALES
+  //    Lo que se declara recibido es el TOTAL A PAGAR (bruto): es lo que se
+  //    entrega y lo que firma el trabajador. El ISR y el neto van debajo y
+  //    rotulados como estimados, porque eso son mientras no se timbre.
+  // ══════════════════════════════════════════════════════════════════════
+  const totales = [['PRESTACIONES DE LEY :', result.total]];
+  if (grat > 0) totales.push(['GRATIFICACIÓN :', grat]);
+  totales.push(['TOTAL A PAGAR :', totalPagar]);
+  if (result.fiscal) {
+    totales.push(['- ISR ESTIMADO :', result.fiscal.isr]);
+    totales.push(['NETO ESTIMADO :',  result.fiscal.neto]);
+  }
+  ck(totales.length * 6 + 8);
+  const letras = `( ${montoEnLetras(totalPagar)} )`;
+  doc.setFont('Roboto','bold'); doc.setTextColor(35,35,35);
+  _rnAjustarFuente(doc, letras, 104, 8, 5.8);
+  doc.text(letras, pw - mr - 82, y + 4, { align:'right' });
+  y = _rnCajaTotales(doc, mr, y, totales, 'TOTAL A PAGAR :') + 8;
+
+  // ── 3-bis. NOTA DE LA GRATIFICACIÓN ────────────────────────────────────
   if (grat > 0) {
-    ck(46);
-    doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(50,50,50);
-    doc.text('II. GRATIFICACIÓN POR TERMINACIÓN (POR ACUERDO DE LAS PARTES)', ml, y); y += 5;
-
-    const calcGrat = result.gratificacionDias
-      ? `${result.gratificacionDias} días x ${fmt(result.gratificacionBase === 'sdi' ? result.sdi : result.daily)} (${result.gratificacionBase === 'sdi' ? 'SDI' : 'salario diario'})`
-      : 'Monto acordado entre las partes';
-
-    doc.autoTable({
-      startY: y, margin: { left:ml, right:mr },
-      head: [['Concepto', 'Cálculo', 'Importe']],
-      body: [['Gratificación por terminación de la relación laboral', calcGrat, fmt(grat)]],
-      foot: [['', 'TOTAL A PAGAR (I + II)', fmt(totalPagar)]],
-      styles:      { fontSize:9, cellPadding:3.5, textColor:[40,40,40] },
-      headStyles:  { fillColor:[15,36,56], textColor:[21,128,61], fontStyle:'bold', fontSize:8.5 },
-      footStyles:  { fillColor:[15,36,56], textColor:[21,128,61], fontStyle:'bold', fontSize:11 },
-      columnStyles:{
-        0:{ cellWidth:76, fontStyle:'bold' },
-        1:{ cellWidth:66, textColor:[100,100,100], fontSize:8.2 },
-        2:{ cellWidth:38, halign:'right', fontStyle:'bold' },
-      },
-      theme: 'grid',
-    });
-    y = doc.lastAutoTable.finalY + 6;
-
     const notaGrat = 'Esta gratificación se otorga por libre voluntad del Patrón, por encima de las prestaciones que la Ley Federal del Trabajo establece. No constituye prestación de ley, no modifica la naturaleza de la terminación ni crea derecho adquirido alguno para casos futuros.';
+    doc.setFontSize(6.8);
     const ngLines = doc.splitTextToSize(notaGrat, tw);
-    ck(ngLines.length * 4.4 + 6);
-    doc.setFont('Roboto','normal'); doc.setFontSize(7.8); doc.setTextColor(110,110,110);
+    ck(ngLines.length * 3 + 9);
+    doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+    doc.text('SOBRE LA GRATIFICACIÓN', ml, y); y += 3.6;
+    doc.setFont('Roboto','normal'); doc.setFontSize(6.8); doc.setTextColor(75,75,80);
     doc.text(ngLines, ml, y);
-    y += ngLines.length * 4.4 + 10;
+    y += ngLines.length * 2.9 + 7;
   }
 
-  // ── 4-ter. DESGLOSE FISCAL ESTIMADO (cuando el módulo lo calculó) ──────
+  // ══════════════════════════════════════════════════════════════════════
+  // 4. DESGLOSE FISCAL ESTIMADO (cuando el módulo lo calculó)
+  // ══════════════════════════════════════════════════════════════════════
   if (result.fiscal && result.fiscal.conceptos?.length) {
-    ck(50);
-    doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(50,50,50);
-    doc.text('DESGLOSE FISCAL ESTIMADO (ISR)', ml, y); y += 5;
+    ck(result.fiscal.conceptos.length * 6 + 30);
+    doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+    doc.text('DESGLOSE FISCAL ESTIMADO (ISR)', ml, y); y += 2.5;
 
     doc.autoTable({
-      startY: y, margin: { left:ml, right:mr },
-      head: [['Concepto', 'Importe', 'Exento', 'Gravado', 'ISR est.']],
-      body: result.fiscal.conceptos.map(c => [c.name, fmt(c.monto), fmt(c.exento), fmt(c.gravado), fmt(c.isr)]),
-      foot: [['NETO ESTIMADO A RECIBIR', fmt(result.fiscal.bruto), fmt(result.fiscal.exentoTotal),
-              fmt(result.fiscal.gravadoTotal), fmt(result.fiscal.neto)]],
-      styles:      { fontSize:8, cellPadding:2.8, textColor:[40,40,40] },
-      headStyles:  { fillColor:[15,36,56], textColor:[21,128,61], fontStyle:'bold', fontSize:7.5 },
-      footStyles:  { fillColor:[240,240,245], textColor:[20,20,20], fontStyle:'bold', fontSize:8 },
-      alternateRowStyles: { fillColor:[248,248,252] },
-      columnStyles:{ 0:{ cellWidth:64 }, 1:{ halign:'right' }, 2:{ halign:'right' },
-                     3:{ halign:'right' }, 4:{ halign:'right' } },
-      theme: 'grid',
+      startY: y, margin: { left:ml, right:mr, top:22, bottom:26 },
+      head: [['CONCEPTO','IMPORTE','EXENTO','GRAVADO','ISR ESTIMADO']],
+      body: result.fiscal.conceptos.map(c =>
+        [c.name, _rnImp(c.monto), _rnImp(c.exento), _rnImp(c.gravado), _rnImp(c.isr)]),
+      // El pie suma cada columna. Antes ponía el NETO bajo el encabezado
+      // "ISR est.": dos cifras distintas leídas como una sola. El neto ya está
+      // rotulado como tal en la caja de totales.
+      foot: [['TOTALES', _rnImp(result.fiscal.bruto), _rnImp(result.fiscal.exentoTotal),
+              _rnImp(result.fiscal.gravadoTotal), _rnImp(result.fiscal.isr)]],
+      styles: { font:'Roboto', fontSize:7.1, cellPadding:1.5, textColor:[30,30,30],
+                lineColor:_RN_LINEA, lineWidth:0.2 },
+      headStyles: { font:'Roboto', fillColor:[255,255,255], textColor:[20,20,20],
+                    fontStyle:'bold', fontSize:7, halign:'center',
+                    lineColor:_RN_LINEA, lineWidth:0.2 },
+      footStyles: { font:'Roboto', fillColor:[240,242,247], textColor:[20,20,20],
+                    fontStyle:'bold', fontSize:7.1, halign:'right',
+                    lineColor:_RN_LINEA, lineWidth:0.2 },
+      columnStyles: { 0:{ cellWidth: tw - 4*29 },
+                      1:{ cellWidth:29, halign:'right' }, 2:{ cellWidth:29, halign:'right' },
+                      3:{ cellWidth:29, halign:'right' }, 4:{ cellWidth:29, halign:'right' } },
+      didDrawPage: (data) => { if (data.pageNumber > 1) strip(); },
+      theme:'grid',
     });
-    y = doc.lastAutoTable.finalY + 6;
+    y = doc.lastAutoTable.finalY + 4;
 
     const notaISR = `Estimación informativa: exención de 90 UMA por año de servicio sobre indemnizaciones, prima de antigüedad y gratificación (Art. 93 fr. XIII LISR, ${result.fiscal.aniosServicio} año(s) reconocido(s)); 30 UMA de aguinaldo y 15 UMA de prima vacacional (fr. XIV). El cálculo definitivo y su timbrado los determina el contador de la empresa.`;
+    doc.setFontSize(6.8);
     const niLines = doc.splitTextToSize(notaISR, tw);
-    ck(niLines.length * 4.4 + 6);
-    doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(110,110,110);
+    ck(niLines.length * 3 + 6);
+    doc.setFont('Roboto','normal'); doc.setFontSize(6.8); doc.setTextColor(95,95,100);
     doc.text(niLines, ml, y);
-    y += niLines.length * 4.4 + 10;
+    y += niLines.length * 2.9 + 7;
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -2113,15 +2374,18 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
     const aniosExencion  = Math.max(aniosComputables, 1);
     const topeExencion   = 90 * uma * aniosExencion;
     const montoExento    = Math.min(montoIndemnizatorio, topeExencion);
-    const isrTxt = `NOTA FISCAL — ART. 93 FRACC. XIII LISR: Los pagos por concepto de indemnización, prima de antigüedad y retiro pueden estar exentos de ISR hasta por el equivalente a 90 veces la UMA por cada año de servicio, computándose como año completo toda fracción mayor a seis meses. De los ${fmt(montoIndemnizatorio)} pagados por estos conceptos en el presente recibo, la exención estimada es de ${fmt(montoExento)} (tope: ${aniosExencion} año(s) computable(s) × 90 × ${fmt(uma)} UMA diaria vigente ${anioUma}). El excedente, si lo hubiere, está sujeto a retención de ISR. Consulte a su contador para el cálculo definitivo antes de efectuar el pago.`;
-    ck(28);
-    const isrLines = doc.splitTextToSize(isrTxt, tw - 10);
-    const isrH = isrLines.length * 4.8 + 10;
-    doc.setFillColor(255, 248, 225); doc.setDrawColor(21,128,61); doc.setLineWidth(0.5);
-    doc.roundedRect(ml, y, tw, isrH, 2, 2, 'FD');
-    doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(100,60,0);
-    doc.text(isrLines, ml + 5, y + 7);
-    y += isrH + 10;
+    const isrTxt = `Los pagos por concepto de indemnización, prima de antigüedad y retiro pueden estar exentos de ISR hasta por el equivalente a 90 veces la UMA por cada año de servicio, computándose como año completo toda fracción mayor a seis meses. De los ${fmt(montoIndemnizatorio)} pagados por estos conceptos en el presente recibo, la exención estimada es de ${fmt(montoExento)} (tope: ${aniosExencion} año(s) computable(s) × 90 × ${fmt(uma)} UMA diaria vigente ${anioUma}). El excedente, si lo hubiere, está sujeto a retención de ISR. Consulte a su contador para el cálculo definitivo antes de efectuar el pago.`;
+    doc.setFontSize(6.8);
+    const isrLines = doc.splitTextToSize(isrTxt, tw - 8);
+    const isrH = isrLines.length * 2.9 + 10;
+    ck(isrH + 6);
+    doc.setFillColor(255, 250, 235); doc.setDrawColor(..._RN_AZUL); doc.setLineWidth(0.3);
+    doc.rect(ml, y, tw, isrH, 'FD');
+    doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+    doc.text('NOTA FISCAL — ART. 93 FRACC. XIII LISR', ml + 4, y + 4.5);
+    doc.setFont('Roboto','normal'); doc.setFontSize(6.8); doc.setTextColor(80,72,50);
+    doc.text(isrLines, ml + 4, y + 8.5);
+    y += isrH + 7;
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -2139,10 +2403,9 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   // vehículo correcto es el Convenio de Terminación ratificado ante el
   // Centro de Conciliación (Art. 33 LFT), no esta declaración de pago.
   // ══════════════════════════════════════════════════════════════════════
-  ck(36);
-  const ciudad    = empresa.ciudad || '[CIUDAD]';
-  const fechaBaja = npDate(trab.fecha_baja);
-  const totalFmt  = fmt(totalPagar);
+  const ciudad      = empresa.ciudad || '[CIUDAD]';
+  const fechaBaja   = npDate(trab.fecha_baja);
+  const totalFmt    = fmt(totalPagar);
   // Importe en letra con centavos (montoEnLetras ya redondea antes de partir,
   // para que un 99.995 no produzca un "100/100" de tres dígitos).
   const totalLetras = montoEnLetras(totalPagar);
@@ -2159,54 +2422,62 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
     ? npDate(fechaPagoRecibo)
     : '_____ de _________________ de _______';
 
-  // No se citan los Arts. 50, 76, 80, 87 y 162 aquí (ver comentario arriba):
-  // cada concepto ya trae su fundamento en la tabla, y repetirlos en la
-  // declaración sugeriría indebidamente que TODOS aplican a este recibo aunque
-  // sea un finiquito sin indemnización constitucional (Art. 50).
-  const declTxt1 = grat > 0
+  const declTxt = (grat > 0
     ? `En ${ciudad}, a ${fechaDecl}, el C. ${trab.nombre}, con RFC ${trab.rfc||'N/A'}, declara haber recibido de ${empresa.nombre} la cantidad total de ${totalFmt} (${totalLetras}), integrada por ${fmt(result.total)} por concepto de ${isLiq ? 'liquidación' : 'finiquito'} y ${fmt(grat)} por concepto de gratificación otorgada por acuerdo de las partes, correspondientes a las prestaciones y conceptos generados durante la relación de trabajo que concluyó el ${fechaBaja}.`
-    : `En ${ciudad}, a ${fechaDecl}, el C. ${trab.nombre}, con RFC ${trab.rfc||'N/A'}, declara haber recibido de ${empresa.nombre} la cantidad de ${totalFmt} (${totalLetras}) por los conceptos desglosados en el presente recibo, correspondientes a las prestaciones generadas durante la relación de trabajo que concluyó el ${fechaBaja}.`;
-  const declTxt2 = `El presente documento acredita el pago de los conceptos que en él se detallan. No constituye renuncia de derechos, la cual sería nula en términos del artículo 5o. fracción XIII de la Ley Federal del Trabajo.`;
+    : `En ${ciudad}, a ${fechaDecl}, el C. ${trab.nombre}, con RFC ${trab.rfc||'N/A'}, declara haber recibido de ${empresa.nombre} la cantidad de ${totalFmt} (${totalLetras}) por los conceptos desglosados en el presente recibo, correspondientes a las prestaciones generadas durante la relación de trabajo que concluyó el ${fechaBaja}.`)
+    + ` El presente documento acredita el pago de los conceptos que en él se detallan. No constituye renuncia de derechos, la cual sería nula en términos del artículo 5o. fracción XIII de la Ley Federal del Trabajo.`;
 
-  doc.setFont('Roboto','normal'); doc.setFontSize(9.5); doc.setTextColor(30,30,30);
-  const dLines1 = doc.splitTextToSize(declTxt1, tw);
-  const dLines2 = doc.splitTextToSize(declTxt2, tw);
-  ck(dLines1.length * 5.4 + dLines2.length * 5.4 + 12);
-  doc.text(dLines1, ml, y, { lineHeightFactor:1.5 });
-  y += dLines1.length * 5.4 + 6;
-  doc.text(dLines2, ml, y, { lineHeightFactor:1.5 });
-  y += dLines2.length * 5.4 + 8;
+  doc.setFontSize(7.4);
+  const dLines = doc.splitTextToSize(declTxt, tw);
+  // La declaración y las firmas se reservan juntas: si se parten, la última
+  // hoja queda sólo con las rúbricas —sin decir qué se firma— y el trabajador
+  // acaba firmando una hoja que por sí sola no dice nada.
+  ck(3.8 + dLines.length * 3.05 + 34);
+  doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+  doc.text('DECLARACIÓN DEL TRABAJADOR', ml, y); y += 3.8;
+  doc.setFont('Roboto','normal'); doc.setFontSize(7.4); doc.setTextColor(45,45,50);
+  doc.text(dLines, ml, y);
+  y += dLines.length * 3.05 + 10;
 
   // ══════════════════════════════════════════════════════════════════════
   // 7. FIRMAS (3 bloques: Patrón | Trabajador | Testigo)
   // ══════════════════════════════════════════════════════════════════════
-  ck(72);
-  y += 6;
-  const sigW = tw / 3 - 6;
-  const c1 = ml, c2 = ml + sigW + 9, c3 = ml + (sigW + 9) * 2;
+  // Si sobra hoja, las firmas se bajan al pie en vez de quedar flotando a
+  // media página: un documento que se firma se lee mejor con la rúbrica al
+  // final de la hoja, y así no parece que falta contenido debajo.
+  if (y < yTope - 28) y = yTope - 28;
+  const sigW = tw / 3 - 8;
+  const c1 = ml + 2, c2 = ml + 2 + sigW + 12, c3 = pw - mr - 2 - sigW;
+  doc.setDrawColor(120,120,125); doc.setLineWidth(0.3);
+  [c1, c2, c3].forEach(cx => doc.line(cx, y + 12, cx + sigW, y + 12));
 
-  doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
-  [c1, c2, c3].forEach(cx => doc.line(cx, y + 22, cx + sigW, y + 22));
+  doc.setFont('Roboto','bold'); doc.setFontSize(7.2); doc.setTextColor(30,30,30);
+  doc.text('EL PATRÓN / REP. LEGAL', c1 + sigW/2, y + 16, { align:'center' });
+  doc.text('EL TRABAJADOR',          c2 + sigW/2, y + 16, { align:'center' });
+  doc.text('TESTIGO',                c3 + sigW/2, y + 16, { align:'center' });
 
-  doc.setFont('Roboto','bold'); doc.setFontSize(7.5); doc.setTextColor(30,30,30);
-  doc.text('EL PATRÓN / REP. LEGAL', c1 + sigW/2, y + 27, {align:'center'});
-  doc.text('EL TRABAJADOR',          c2 + sigW/2, y + 27, {align:'center'});
-  doc.text('TESTIGO',                c3 + sigW/2, y + 27, {align:'center'});
-
-  doc.setFont('Roboto','normal'); doc.setFontSize(7); doc.setTextColor(100,100,100);
-  doc.text(empresa.nombre,              c1 + sigW/2, y + 32, {align:'center'});
-  if (empresa.representante) doc.text(empresa.representante, c1 + sigW/2, y + 36, {align:'center'});
-  doc.text(trab.nombre,                 c2 + sigW/2, y + 32, {align:'center'});
-  if (trab.rfc) doc.text(`RFC: ${trab.rfc}`, c2 + sigW/2, y + 36, {align:'center'});
-
-  y += 50;
+  doc.setFont('Roboto','normal'); doc.setTextColor(85,85,90);
+  const pieFirma = (txt, cx, dy) => {
+    if (!txt) return;
+    _rnAjustarFuente(doc, txt, sigW, 7, 5.5);
+    doc.text(txt, cx + sigW/2, y + dy, { align:'center' });
+  };
+  pieFirma(empresa.nombre,        c1, 20);
+  pieFirma(empresa.representante, c1, 23.6);
+  pieFirma(trab.nombre,           c2, 20);
+  pieFirma(trab.rfc ? `RFC: ${trab.rfc}` : '', c2, 23.6);
 
   // ══════════════════════════════════════════════════════════════════════
   // 8. PIE DE PÁGINA EN TODAS LAS HOJAS
   // ══════════════════════════════════════════════════════════════════════
-  _footerFolio(doc, ml, mr, folio, empresa.nombre);
+  _rnPieRecibo(doc, ml, mr, folio, empresa.nombre, {
+    leyenda: `Comprobante interno de pago de ${isLiq ? 'liquidación' : 'finiquito'} — pendiente de timbrado CFDI`,
+  });
 
-  doc.save(_nombreArchivo(isLiq ? 'recibo-liquidación' : 'recibo-finiquito', trab));
+  // El `||` ligaba más flojo que el .replace, así que el nombre entraba crudo
+  // y el archivo salía con espacios y acentos.
+  const slug = String(trab.nombre || '').trim().replace(/\s+/g, '-').toLowerCase() || 'trabajador';
+  doc.save(`recibo-${isLiq ? 'liquidacion' : 'finiquito'}-${slug}.pdf`);
 }
 
 // ─── CONVENIO DE TERMINACIÓN — ART. 33 LFT ───────────────────────────────────
@@ -3046,38 +3317,100 @@ function generateNominaEfectivoPDF(empresa, periodo, filas) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'letter' });
   _registrarFuenteRoboto(doc);
-  const ml = 20, mr = 20;
+  const ml = 12, mr = 12;
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
-
-  let y = pdfHeader(doc, 'NÓMINA EN EFECTIVO', empresa.nombre, ml, mr);
-
-  doc.setFont('Roboto','normal'); doc.setFontSize(9); doc.setTextColor(80,80,80);
-  doc.text(`Periodo: ${periodo?.nombre || ''}  (${npDate((periodo?.fecha_inicio||'')+'T00:00:00')} al ${npDate((periodo?.fecha_fin||'')+'T00:00:00')})`, ml, y);
-  y += 10;
+  const tw = pw - ml - mr;
 
   const total = filas.reduce((s, f) => s + f.monto, 0);
+  const folio = `EFE-${Date.now().toString().slice(-6)}`;
+  const _p2   = (n) => String(n).padStart(2, '0');
+  const ahora = new Date();
+  const fEmision = `${_p2(ahora.getDate())}/${_p2(ahora.getMonth()+1)}/${ahora.getFullYear()} ${_p2(ahora.getHours())}:${_p2(ahora.getMinutes())}`;
+
+  // Sin renglones de timbrado: la lista de la raya no se timbra. Lo que se
+  // timbra es el recibo individual de cada trabajador, que sale por su lado.
+  const yReg = _rnEncabezado(doc, ml, mr, 'NÓMINA EN EFECTIVO', empresa, folio, fEmision,
+    { rotuloFolio:'LISTA:', timbrado:false });
+  _rnFranja(doc, ml, mr, yReg,
+    `LUGAR DE EXPEDICIÓN : ${(empresa.ciudad || '—').toUpperCase()}`,
+    `PERÍODO : ${(periodo?.nombre || '—').toUpperCase()}`);
+  let y = _rnBloqueDatos(doc, ml, mr, yReg + 12, [
+    ['PERÍODO :',       periodo?.nombre],
+    ['FEC. INICIAL :',  formatDateShort(periodo?.fecha_inicio)],
+    ['FEC. FINAL :',    formatDateShort(periodo?.fecha_fin)],
+  ], [
+    ['FEC. DE PAGO :',  formatDateShort(periodo?.fecha_pago)],
+    ['TRABAJADORES :',  String(filas.length)],
+    ['TOTAL EN EFECTIVO :', fmt(total)],
+  ]) + 3;
+
   doc.autoTable({
-    startY: y, margin:{ left:ml, right:mr },
-    head: [['Trabajador', 'Puesto', 'Monto en efectivo', 'Firma de recibido']],
-    body: filas.map(f => [f.nombre, f.puesto, fmt(f.monto), '']),
-    foot: [['', '', 'TOTAL', fmt(total)]],
-    styles:{ fontSize:9, cellPadding:4, textColor:[30,30,30] },
-    headStyles:{ fillColor:[15,36,56], textColor:255, fontStyle:'bold' },
-    footStyles:{ fillColor:[240,240,244], textColor:[20,20,20], fontStyle:'bold' },
-    alternateRowStyles:{ fillColor:[248,248,252] },
-    columnStyles:{ 2:{ cellWidth:32, halign:'right' }, 3:{ cellWidth:50, minCellHeight:14 } },
-    theme:'grid'
+    startY: y,
+    margin: { left:ml, right:mr, top:22, bottom:26 },
+    head: [['#','TRABAJADOR','PUESTO','IMPORTE','FIRMA DE RECIBIDO']],
+    body: filas.map((f, i) => [String(i + 1), f.nombre, f.puesto || '—', _rnImp(f.monto), '']),
+    styles: { font:'Roboto', fontSize:7.6, cellPadding:1.8, textColor:[30,30,30],
+              lineColor:_RN_LINEA, lineWidth:0.2, valign:'middle' },
+    headStyles: { font:'Roboto', fillColor:[255,255,255], textColor:[20,20,20],
+                  fontStyle:'bold', fontSize:7, halign:'center',
+                  lineColor:_RN_LINEA, lineWidth:0.2 },
+    columnStyles: {
+      0:{ cellWidth:9,  halign:'center', textColor:[110,110,115] },
+      1:{ cellWidth: tw - 9 - 42 - 28 - 58, fontStyle:'bold' },
+      2:{ cellWidth:42, textColor:[95,95,100] },
+      3:{ cellWidth:28, halign:'right', fontStyle:'bold' },
+      // El renglón se deja alto: aquí firma el trabajador, y una raya de 5 mm
+      // no da para una firma legible junto a su nombre.
+      4:{ cellWidth:58, minCellHeight:13 },
+    },
+    didDrawPage: (data) => {
+      if (data.pageNumber === 1) return;
+      doc.setFont('Roboto','bold'); doc.setFontSize(7.5); doc.setTextColor(..._RN_AZUL);
+      doc.text(`NÓMINA EN EFECTIVO ${folio} — CONTINUACIÓN`, ml, 15);
+      doc.setFont('Roboto','normal'); doc.setTextColor(60,60,65);
+      doc.text(String(periodo?.nombre || ''), pw - mr, 15, { align:'right' });
+      doc.setDrawColor(..._RN_LINEA); doc.setLineWidth(0.3);
+      doc.line(ml, 17.5, pw - mr, 17.5);
+    },
+    theme:'grid',
   });
-  y = doc.lastAutoTable.finalY + 10;
+  y = doc.lastAutoTable.finalY + 5;
 
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(100,100,100);
-  const nota = doc.splitTextToSize('Cada trabajador firma de conformidad haber recibido el monto en efectivo señalado, como comprobante para el patrón. Esta lista no sustituye al recibo individual de nómina de cada trabajador.', pw - ml - mr);
+  if (y + 30 > ph - 26) { doc.addPage(); y = 24; }
+  const letras = `( ${montoEnLetras(total)} )`;
+  doc.setFont('Roboto','bold'); doc.setTextColor(35,35,35);
+  _rnAjustarFuente(doc, letras, 104, 8, 5.8);
+  doc.text(letras, pw - mr - 82, y + 4, { align:'right' });
+  y = _rnCajaTotales(doc, mr, y, [
+    ['TRABAJADORES :',      filas.length, 'texto'],
+    ['TOTAL EN EFECTIVO :', total],
+  ], 'TOTAL EN EFECTIVO :') + 8;
+
+  doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(..._RN_AZUL);
+  doc.text('DECLARACIÓN DE LOS TRABAJADORES', ml, y); y += 3.8;
+  doc.setFont('Roboto','normal'); doc.setFontSize(6.8); doc.setTextColor(75,75,80);
+  const nota = doc.splitTextToSize('Cada persona trabajadora firma al margen de su nombre haciendo constar que recibió en efectivo el importe señalado en este listado, correspondiente al período indicado. Esta lista es el comprobante de pago que conserva el patrón (Arts. 101 y 132 fr. VII LFT) y no sustituye al recibo individual de nómina de cada trabajador.', tw);
   doc.text(nota, ml, y);
+  y += nota.length * 2.9 + 10;
 
-  // Era el único documento sin folio ni paginación, y firmado por varias
-  // personas: una lista de raya de tres hojas sin número de página es
-  // exactamente la que se discute después por hoja faltante o sustituida.
-  _footerFolio(doc, ml, mr, `EFE-${Date.now().toString().slice(-7)}`, empresa.nombre);
+  // Firma de quien entrega el efectivo: la lista prueba quién pagó, no sólo
+  // quién cobró.
+  if (y + 24 > ph - 26) { doc.addPage(); y = 24; }
+  if (y < ph - 26 - 24) y = ph - 26 - 24;
+  const colW = 70;
+  doc.setDrawColor(120,120,125); doc.setLineWidth(0.3);
+  doc.line(ml + 6, y + 12, ml + 6 + colW, y + 12);
+  doc.setFont('Roboto','bold'); doc.setFontSize(7.2); doc.setTextColor(30,30,30);
+  doc.text('ENTREGÓ POR EL PATRÓN', ml + 6 + colW/2, y + 16, { align:'center' });
+  doc.setFont('Roboto','normal'); doc.setTextColor(85,85,90);
+  _rnAjustarFuente(doc, empresa.representante || empresa.nombre || '', colW, 7, 5.5);
+  doc.text(empresa.representante || empresa.nombre || '', ml + 6 + colW/2, y + 20, { align:'center' });
+
+  _rnPieRecibo(doc, ml, mr, folio, empresa.nombre, {
+    leyenda:    'Lista de pago en efectivo — comprobante interno del patrón',
+    leyendaIzq: 'Pago en efectivo',
+    leyendaDer: 'No sustituye al recibo individual',
+  });
   doc.save(`nomina-efectivo-${(periodo?.nombre||'periodo').replace(/\s+/g,'-').toLowerCase()}.pdf`);
 }
