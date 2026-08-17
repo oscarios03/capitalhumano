@@ -348,6 +348,8 @@ button { font-family:inherit; cursor:pointer; }
 .badge-rescis  { background:rgba(155,89,182,.12);        color:#7d4b93; }
 .badge-falta   { background:rgba(192,57,43,.07);         color:#b4472f; }
 .badge-retardo { background:rgba(217,138,43,.09);        color:#a9752a; }
+/* Medida disciplinaria: suspensión sin goce (art. 423 fr. X LFT) */
+.badge-susp    { background:rgba(192,57,43,.10);         color:#a03a2b; }
 
 /* Forms */
 .form-grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:24px; }
@@ -610,6 +612,7 @@ input[type="date"], input[type="time"] { color-scheme:light; }
 .asist-vac      { background: rgba(21,128,61,.09)  !important; }
 .asist-pgoce    { background: rgba(155,89,182,.07) !important; }
 .asist-psin     { background: rgba(148,160,172,.09)!important; }
+.asist-susp     { background: rgba(192,57,43,.10)  !important; }
 .asist-desc     { background: rgba(148,160,172,.06)!important; }
 .asist-festivo  { background: rgba(44,111,176,.05) !important; }
 

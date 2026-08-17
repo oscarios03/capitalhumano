@@ -1520,12 +1520,14 @@ function _imssObreroRecibo(r, salBase) {
     ? parseFloat(t.sbc)
     : calcSalarioDiario(parseFloat(t.salario_mensual || 0), t.periodo_salario || 'mensual');
   // Días cotizados = pagados menos ausencias sin goce (faltas, faltas
-  // justificadas y permisos sin goce). No se cotiza por días que el
-  // trabajador no cobra (mismo criterio que la generación automática).
+  // justificadas, permisos sin goce y suspensión disciplinaria). No se cotiza
+  // por días que el trabajador no cobra (mismo criterio que la generación
+  // automática).
   const dias = Math.max(0, (parseInt(r.dias_laborados) || 0)
     - (parseInt(r.dias_falta) || 0)
     - (parseInt(r.dias_falta_justif) || 0)
-    - (parseInt(r.dias_permiso_sin) || 0));
+    - (parseInt(r.dias_permiso_sin) || 0)
+    - (parseInt(r.dias_suspension) || 0));
   return typeof calcIMSSObrero === 'function'
     ? calcIMSSObrero(sbcD, dias, uma)
     : parseFloat((parseFloat(salBase || 0) * IMSS_OBRERO_PCT).toFixed(2));
@@ -1555,8 +1557,12 @@ function _baseGravableRecibo(r, c) {
   const t = (_N.trabajadores || []).find(x => x.id === r.trabajador_id) || {};
   const daily = calcSalarioDiario(parseFloat(t.salario_mensual || 0), t.periodo_salario || 'mensual');
 
+  // La suspensión disciplinaria entra aquí junto con las demás ausencias sin
+  // goce: no se devengó salario porque no se prestó el servicio (arts. 82-84),
+  // así que tampoco forma parte de la base gravable.
   const percDevengadas = parseFloat((
     c.totalPerc - n(r.monto_faltas) - n(r.monto_falta_justif) - n(r.monto_permiso_sin)
+      - n(r.monto_suspension)
   ).toFixed(2));
 
   if (typeof desglosarExencionesNomina !== 'function') {
@@ -1635,6 +1641,9 @@ function _recalcularPreviewRecibo() {
   const montoFaltas      = parseFloat(r.monto_faltas || 0);
   const montoFaltaJustif = parseFloat(r.monto_falta_justif || 0);
   const montoPSin        = parseFloat(r.monto_permiso_sin || 0);
+  // Suspensión disciplinaria (art. 423 fr. X LFT): no editable aquí, se
+  // deriva de los días marcados en asistencia por el módulo de Medidas.
+  const montoSuspension  = parseFloat(r.monto_suspension || 0);
 
   // ISR sobre la base devengada MENOS la parte exenta del Art. 93 LISR; el
   // IMSS obrero va sobre el SBC, no sobre las percepciones.
@@ -1656,7 +1665,7 @@ function _recalcularPreviewRecibo() {
   // conservarlos en el total o editar un recibo se los borraba del neto.
   const otrosDescuentos = _totalDescuentosDetalle(r);
 
-  const totalDed  = parseFloat((montoFaltas + montoFaltaJustif + montoPSin + imss + isrNeto + fondoAhorro + prestamo + infonavit + pension + otrasDed + otrosDescuentos).toFixed(2));
+  const totalDed  = parseFloat((montoFaltas + montoFaltaJustif + montoPSin + montoSuspension + imss + isrNeto + fondoAhorro + prestamo + infonavit + pension + otrasDed + otrosDescuentos).toFixed(2));
   const neto      = parseFloat((totalPerc - totalDed).toFixed(2));
 
   const el = (id) => document.getElementById(id);
@@ -1706,6 +1715,9 @@ async function guardarEdicionRecibo(reciboId) {
   const montoFaltas      = parseFloat(r.monto_faltas || 0);
   const montoFaltaJustif = parseFloat(r.monto_falta_justif || 0);
   const montoPSin        = parseFloat(r.monto_permiso_sin || 0);
+  // Suspensión disciplinaria (art. 423 fr. X LFT): no editable aquí, se
+  // deriva de los días marcados en asistencia por el módulo de Medidas.
+  const montoSuspension  = parseFloat(r.monto_suspension || 0);
 
   // ISR sobre la base devengada MENOS la parte exenta del Art. 93 LISR
   const baseFiscal = _baseGravableRecibo(r, {
@@ -1728,7 +1740,7 @@ async function guardarEdicionRecibo(reciboId) {
   const otrosDescuentos = _totalDescuentosDetalle(r);
 
   const totalDed = parseFloat((
-    montoFaltas + montoFaltaJustif + montoPSin + imss + isrNeto +
+    montoFaltas + montoFaltaJustif + montoPSin + montoSuspension + imss + isrNeto +
     fondoAhorro + prestamo + infonavit + pension + otrasDed + otrosDescuentos
   ).toFixed(2));
   const neto = parseFloat((totalPerc - totalDed).toFixed(2));
@@ -2114,6 +2126,12 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
     const faltas      = asist.filter(a => a.tipo === 'falta').length;
     const faltaJustif = asist.filter(a => a.tipo === 'falta_justif').length;
     const permisoSin  = asist.filter(a => a.tipo === 'permiso_sin').length;
+    // Suspensión disciplinaria (art. 423 fr. X LFT). No se devenga salario
+    // porque no se prestó el servicio (arts. 82-84), NO porque se "descuente":
+    // la distinción importa, un descuento estaría sujeto a los topes del
+    // art. 110 fr. I y esto no lo está. Línea propia en el recibo: es la
+    // prueba de que la sanción se ejecutó tal como se notificó.
+    const diasSuspension = asist.filter(a => a.tipo === 'suspension').length;
 
     // Incapacidades y licencias: FUENTE ÚNICA la tabla `incapacidades`, que es
     // la que trae el tipo. Antes los días se restaban contando registros de
@@ -2264,6 +2282,7 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
     const montoFaltas      = parseFloat((daily * faltas).toFixed(2));
     const montoFaltaJustif = parseFloat((daily * faltaJustif).toFixed(2));
     const montoPSin        = parseFloat((daily * permisoSin).toFixed(2));
+    const montoSuspension  = parseFloat((daily * diasSuspension).toFixed(2));
 
     // ── Deducciones especiales según config del trabajador ──────────────────
 
@@ -2316,7 +2335,7 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
     // Y se resta la parte EXENTA del Art. 93 LISR (tiempo extra dentro del
     // límite legal, prima dominical, prima vacacional y previsión social):
     // gravarla completa era una sobre-retención en cada recibo.
-    const diasCotizados = Math.max(0, diasPagados - faltas - faltaJustif - permisoSin);
+    const diasCotizados = Math.max(0, diasPagados - faltas - faltaJustif - permisoSin - diasSuspension);
     const smgTrabajador = _smgVigente(t.smg_zone || 'general');
     const exenciones = desglosarExencionesNomina({
       montoHEDoble:          parseFloat((he.dobles  * horaOrdinaria * factorDoble).toFixed(2)),
@@ -2334,7 +2353,7 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
       salarioDiario:         daily,
     }, UMA_DIARIA_2026, smgTrabajador);
 
-    const percDevengadas = parseFloat((totalPerc - montoFaltas - montoFaltaJustif - montoPSin).toFixed(2));
+    const percDevengadas = parseFloat((totalPerc - montoFaltas - montoFaltaJustif - montoPSin - montoSuspension).toFixed(2));
     const percGravable   = parseFloat(Math.max(0, percDevengadas - exenciones.exentoTotal).toFixed(2));
 
     // IMSS obrero por ramos sobre el SBC diario (fallback: salario diario si el
@@ -2485,6 +2504,8 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
       monto_falta_justif:   montoFaltaJustif,
       dias_permiso_sin:     permisoSin,
       monto_permiso_sin:    montoPSin,
+      dias_suspension:      diasSuspension,
+      monto_suspension:     montoSuspension,
       cuota_imss:           imss,
       isr_retenido:         isrNeto,
       subsidio_empleo:      subsidioEmpleo,
@@ -3069,6 +3090,8 @@ async function descargarReciboNomina(reciboId) {
       dedRows.push(['Desc. faltas justificadas', `${recibo.dias_falta_justif} días × ${fmt(daily)}  Arts. 82-84 LFT`, recibo.monto_falta_justif]);
     if (parseFloat(recibo.monto_permiso_sin || 0) > 0)
       dedRows.push(['Desc. permiso sin goce', `${recibo.dias_permiso_sin} días`, recibo.monto_permiso_sin]);
+    if (parseFloat(recibo.monto_suspension || 0) > 0)
+      dedRows.push(['Suspensión disciplinaria', `${recibo.dias_suspension} días × ${fmt(daily)}  Art. 423 fr. X LFT`, recibo.monto_suspension]);
     if (parseFloat(recibo.cuota_imss || 0) > 0)
       dedRows.push(['Cuota IMSS obrero', _detalleIMSSObrero(recibo), recibo.cuota_imss]);
     if (parseFloat(recibo.isr_retenido || 0) > 0)

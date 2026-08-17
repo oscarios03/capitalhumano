@@ -35,6 +35,7 @@ const ROUTE_ROLES = {
   ptu:          ['admin', 'gerente'],
   aguinaldo:    ['admin', 'gerente'],
   disciplinario:['admin', 'gerente'],
+  medidas:      ['admin', 'gerente'],
   empresa:      ['admin'],
   checador:     ['admin'],   // contiene llaves de API de integraciones
 };

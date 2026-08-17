@@ -9,12 +9,18 @@
 async function renderDisciplinario() {
   const _gen = typeof _navGen !== 'undefined' ? _navGen : 0;
   try {
-    const [actas, trabajadores] = await Promise.all([
+    // Las medidas se leen para saber qué acta ya derivó en sanción: la
+    // columna "Sanción" es lo que conecta el acta con su consecuencia. Si la
+    // migración 55 no está aplicada, la vista sigue funcionando sin ella.
+    const [actas, trabajadores, medidas] = await Promise.all([
       db.getActas(),
       db.getTrabajadores({ estado:'activo' }),
+      db.getMedidasDisciplinarias().catch(() => []),
     ]);
     if (typeof _navStale === 'function' && _navStale(_gen)) return;
     window._trabListActas = trabajadores;
+    const medidaDeActa = {};
+    medidas.filter(m => m.estado === 'vigente').forEach(m => { medidaDeActa[m.acta_id] = m; });
     const main = eid('main-view');
     main.innerHTML = `
       <div class="view-header animate-in">
@@ -35,16 +41,17 @@ async function renderDisciplinario() {
       </div>
       <div class="table-wrap animate-in">
         <table class="data-table" id="tabla-actas">
-          <thead><tr><th>Trabajador</th><th>Tipo</th><th>Falta</th><th>Fecha</th><th>Reincidente</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>Trabajador</th><th>Tipo</th><th>Falta</th><th>Fecha</th><th>Reincidente</th><th>Sanción impuesta</th><th>Acciones</th></tr></thead>
           <tbody>
             ${actas.length === 0
-              ? `<tr><td colspan="6"><div class="empty-state"><div class="empty-state-icon"><svg class="ic"><use href="#i-check-circle"></use></svg></div><div class="empty-state-title">Sin actas registradas</div></div></td></tr>`
+              ? `<tr><td colspan="7"><div class="empty-state"><div class="empty-state-icon"><svg class="ic"><use href="#i-check-circle"></use></svg></div><div class="empty-state-title">Sin actas registradas</div></div></td></tr>`
               : actas.map(a=>`<tr data-trab="${a.trabajador_id}" data-tipo="${a.tipo}">
                   <td><strong>${escapeHtml(a.trabajadores?.nombre)||'—'}</strong></td>
                   <td>${badgeActa(a.tipo)}</td>
                   <td style="font-size:.82rem;color:var(--text-muted);">${escapeHtml(a.tipo_falta_label||a.tipo_falta)||'—'}</td>
                   <td>${formatDateShort(a.fecha)}</td>
                   <td>${a.reincidente?'<span style="color:var(--red-warn)">Sí</span>':'No'}</td>
+                  <td>${_celdaSancionActa(a, medidaDeActa[a.id])}</td>
                   <td><div class="actions">
                     <button class="btn-secondary btn-sm" onclick="reDescargarActa('${a.id}','${a.trabajador_id}')">PDF</button>
                     <button class="btn-secondary btn-sm" style="border-color:var(--gold-border);color:var(--gold-primary);"
@@ -59,6 +66,30 @@ async function renderDisciplinario() {
       </div>
     `;
   } catch(e) { showError(e); }
+}
+
+/**
+ * Celda "Sanción impuesta": el acta describe la falta y apercibe, pero el
+ * castigo se registra aparte (módulo de Medidas Disciplinarias). Aquí se ve
+ * cuál se impuso, o el botón para imponerla.
+ *
+ * El acta rescisoria no ofrece el botón: la rescisión no es una medida
+ * disciplinaria correctiva sino la terminación de la relación, y su cauce es
+ * el módulo de Bajas.
+ */
+function _celdaSancionActa(acta, medida) {
+  if (medida) {
+    const cfg = (typeof MEDIDAS_CATALOGO !== 'undefined' && MEDIDAS_CATALOGO[medida.tipo]) || null;
+    const detalle = medida.tipo === 'suspension'
+      ? `<div style="font-size:.72rem;color:var(--text-muted);">${medida.dias} día(s) — ${formatDateShort(medida.fecha_inicio)}</div>`
+      : '';
+    return `<span class="badge ${cfg?.cls || 'badge-amon'}">${cfg?.corto || medida.tipo}</span>${detalle}`;
+  }
+  if (acta.tipo === 'rescisoria') {
+    return `<span style="font-size:.75rem;color:var(--text-muted);">Rescisión — ver Bajas</span>`;
+  }
+  return `<button class="btn-secondary btn-sm" onclick="showModalMedida('${acta.id}')"
+            title="Registrar la suspensión o amonestación que se impone por esta falta">Sancionar</button>`;
 }
 
 function filtrarActas() {

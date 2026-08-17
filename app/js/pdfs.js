@@ -333,6 +333,13 @@ async function generarReciboNominaBlob(reciboId) {
   if (parseFloat(recibo.monto_permiso_sin||0) > 0)
     _ded('020', 'AUSENCIA (PERMISO SIN GOCE DE SUELDO)',
       `${recibo.dias_permiso_sin} días`, recibo.monto_permiso_sin);
+  // Suspensión disciplinaria (art. 423 fr. X LFT) en renglón propio: no se
+  // devengó salario porque no se prestó el servicio (arts. 82-84), NO es un
+  // descuento —que estaría sujeto a los topes del art. 110 fr. I—. El renglón
+  // es la prueba de que la sanción se ejecutó tal como se notificó.
+  if (parseFloat(recibo.monto_suspension||0) > 0)
+    _ded('020', 'SUSPENSIÓN DISCIPLINARIA',
+      `${recibo.dias_suspension} días × ${fmt(daily)} — Art. 423 fr. X LFT`, recibo.monto_suspension);
   if (parseFloat(recibo.cuota_imss||0) > 0)
     _ded('001', 'SEGURIDAD SOCIAL (CUOTA OBRERA IMSS)', _detalleIMSSObrero(recibo), recibo.cuota_imss);
   if (parseFloat(recibo.isr_retenido||0) > 0)
