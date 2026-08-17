@@ -56,11 +56,53 @@ CREATE INDEX IF NOT EXISTS idx_prima_vac_pagos_trab
 -- ── RLS ───────────────────────────────────────────────────
 ALTER TABLE public.prima_vacacional_pagos ENABLE ROW LEVEL SECURITY;
 
--- Acceso solo a registros de la empresa del usuario (mismo patrón que vacaciones).
-DO $$ BEGIN
-  CREATE POLICY prima_vacacional_pagos_empresa ON public.prima_vacacional_pagos
-    USING (empresa_id = (SELECT empresa_id FROM public.perfiles WHERE id = auth.uid()))
-    WITH CHECK (empresa_id = (SELECT empresa_id FROM public.perfiles WHERE id = auth.uid()));
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- La versión original de este archivo (julio) traía el patrón VIEJO: una sola
+-- política ALL, sin `TO authenticated` y con
+-- `empresa_id IN (SELECT empresa_id FROM perfiles WHERE id = auth.uid())`.
+-- Ese patrón aísla por empresa pero NO controla el rol, así que un usuario de
+-- consulta podía registrar pagos. Se reescribe al estándar de la migración 33
+-- —el mismo de `actas`, `bajas` y `medidas_disciplinarias`—: lectura para
+-- cualquier miembro de la empresa, escritura sólo para quien puede gestionar.
+DROP POLICY IF EXISTS prima_vacacional_pagos_empresa ON public.prima_vacacional_pagos;
+
+DROP POLICY IF EXISTS "prima_vac_select" ON public.prima_vacacional_pagos;
+CREATE POLICY "prima_vac_select" ON public.prima_vacacional_pagos FOR SELECT
+  TO authenticated
+  USING (empresa_id = (SELECT public.mi_empresa_id()));
+
+DROP POLICY IF EXISTS "prima_vac_insert" ON public.prima_vacacional_pagos;
+CREATE POLICY "prima_vac_insert" ON public.prima_vacacional_pagos FOR INSERT
+  TO authenticated
+  WITH CHECK (empresa_id = (SELECT public.mi_empresa_id())
+              AND (SELECT public.puede_gestionar()));
+
+DROP POLICY IF EXISTS "prima_vac_update" ON public.prima_vacacional_pagos;
+CREATE POLICY "prima_vac_update" ON public.prima_vacacional_pagos FOR UPDATE
+  TO authenticated
+  USING (empresa_id = (SELECT public.mi_empresa_id())
+         AND (SELECT public.puede_gestionar()))
+  WITH CHECK (empresa_id = (SELECT public.mi_empresa_id())
+              AND (SELECT public.puede_gestionar()));
+
+DROP POLICY IF EXISTS "prima_vac_delete" ON public.prima_vacacional_pagos;
+CREATE POLICY "prima_vac_delete" ON public.prima_vacacional_pagos FOR DELETE
+  TO authenticated
+  USING (empresa_id = (SELECT public.mi_empresa_id())
+         AND (SELECT public.puede_gestionar()));
 
 REVOKE ALL ON public.prima_vacacional_pagos FROM anon;
+
+-- Solo lectura por plan (migración 21, si algún día se aplica): se adjunta
+-- condicionalmente, igual que en las migraciones 30, 49 y 55.
+DO $$
+BEGIN
+  IF to_regprocedure('public.trg_bloquear_solo_lectura()') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS zz_solo_lectura ON public.prima_vacacional_pagos;
+    CREATE TRIGGER zz_solo_lectura BEFORE INSERT OR UPDATE OR DELETE
+      ON public.prima_vacacional_pagos
+      FOR EACH ROW EXECUTE FUNCTION public.trg_bloquear_solo_lectura();
+  END IF;
+END $$;
+
+COMMENT ON TABLE public.prima_vacacional_pagos IS
+  'Prima vacacional (Art. 80 LFT) ya pagada, una fila por trabajador y año de servicio. La ausencia de fila para un (trabajador, periodo_num) significa pendiente de pago. La prima se calcula sobre los días del periodo aniversario en foco ÚNICAMENTE: no arrastra días no gozados de periodos anteriores.';

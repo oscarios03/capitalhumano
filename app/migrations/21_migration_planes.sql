@@ -177,7 +177,7 @@ DECLARE t TEXT;
 BEGIN
   FOREACH t IN ARRAY ARRAY[
     'trabajadores','sucursales','puestos','asistencia','actas','contratos','bajas',
-    'medidas_disciplinarias',
+    'medidas_disciplinarias','prima_vacacional_pagos',
     'vacaciones','incapacidades','ptu_ejercicios','ptu_detalle',
     'periodos_nomina','recibos_nomina','documentos_trabajador','checadas',
     'integraciones_checador','movimientos_imss','prestaciones_trabajador',

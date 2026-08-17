@@ -1,6 +1,9 @@
 -- ═══════════════════════════════════════════════════════════════════════════
--- 49 — Medidas disciplinarias: suspensiones y amonestaciones impuestas
+-- 55 — Medidas disciplinarias: suspensiones y amonestaciones impuestas
 --      mediante acta administrativa
+--
+-- (Se numeró 55 y no 49: el 49 lo ocupa `49_migration_horas_extra_y_base_gravable.sql`,
+--  ya aplicada en producción.)
 --
 -- Ejecutar en: Supabase Dashboard → SQL Editor → New Query
 --
