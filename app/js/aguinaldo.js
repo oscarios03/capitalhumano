@@ -19,6 +19,33 @@ async function renderAguinaldo() {
       .order('nombre');
 
     const anioActual = new Date().getFullYear();
+
+    // Ausencias sin goce del ejercicio (Art. 87 LFT: el aguinaldo es
+    // proporcional al TIEMPO TRABAJADO). Antes se contaban días naturales del
+    // calendario, así que quien faltó cobraba el mismo aguinaldo que quien no.
+    // Se descuentan faltas injustificadas, justificadas y permisos sin goce —
+    // los tres días que la plataforma tampoco paga en nómina. Las vacaciones,
+    // festivos y permisos CON goce no se tocan: son tiempo de servicio.
+    const ausenciasPorTrab = {};
+    try {
+      const { data: peris } = await _sbAG().from('periodos_nomina')
+        .select('id').eq('empresa_id', CTX.empresa.id)
+        .gte('fecha_fin', `${anioActual}-01-01`).lte('fecha_fin', `${anioActual}-12-31`);
+      if (peris?.length) {
+        const { data: recs, error: eRec } = await _sbAG().from('recibos_nomina')
+          .select('trabajador_id,dias_falta,dias_falta_justif,dias_permiso_sin')
+          .in('periodo_id', peris.map(p => p.id));
+        if (eRec) throw eRec;
+        (recs || []).forEach(r => {
+          ausenciasPorTrab[r.trabajador_id] = (ausenciasPorTrab[r.trabajador_id] || 0)
+            + (r.dias_falta || 0) + (r.dias_falta_justif || 0) + (r.dias_permiso_sin || 0);
+        });
+      }
+    } catch (e) {
+      // Sin nómina capturada no hay de dónde restar: se conserva el cálculo
+      // por días naturales, que es el comportamiento anterior.
+      console.warn('No se pudieron leer las ausencias del ejercicio; el aguinaldo usará días naturales:', e.message);
+    }
     const hoy        = new Date();
     const limite20dic = new Date(anioActual, 11, 20);
     const diasParaLimite = Math.ceil((limite20dic - hoy) / 86400000);
@@ -38,7 +65,9 @@ async function renderAguinaldo() {
       // diasAguinaldoDevengados() cuenta ambos extremos y topa a 365: un
       // ejercicio completo son 15 días de aguinaldo exactos (Art. 87 LFT),
       // no 14.9589 como salía al medir la diferencia entre 1-ene y 31-dic.
-      const diasTrab     = diasAguinaldoDevengados(ingreso, finAnio);
+      const diasNaturales = diasAguinaldoDevengados(ingreso, finAnio);
+      const ausencias     = ausenciasPorTrab[t.id] || 0;
+      const diasTrab      = Math.max(0, diasNaturales - ausencias);
       const diasAguinaldo = parseFloat(((diasTrab / 365) * diasAgEmpresa).toFixed(4));
       const sd           = calcSalarioDiario(t.salario_mensual, t.periodo_salario || 'mensual');
       const monto        = sd * diasAguinaldo;
@@ -48,7 +77,7 @@ async function renderAguinaldo() {
         ? calcISRArt174(gravado, sd * 30).isr
         : 0;
       const neto         = parseFloat((monto - isr).toFixed(2));
-      return { ...t, sd, diasTrab, diasAguinaldo, monto, exento, gravado, isr, neto };
+      return { ...t, sd, diasNaturales, ausencias, diasTrab, diasAguinaldo, monto, exento, gravado, isr, neto };
     });
 
     const totalMonto = rows.reduce((a,r) => a + r.monto, 0);
@@ -120,7 +149,7 @@ async function renderAguinaldo() {
                 <tr>
                   <td><strong>${escapeHtml(r.nombre)}</strong></td>
                   <td>${formatDateShort(r.fecha_ingreso)}</td>
-                  <td>${r.diasTrab}</td>
+                  <td>${r.diasTrab}${r.ausencias > 0 ? ` <span style="color:var(--amber-warn);font-size:.78rem;" title="${r.diasNaturales} días naturales menos ${r.ausencias} de ausencia sin goce">(−${r.ausencias})</span>` : ''}</td>
                   <td>${r.diasAguinaldo.toFixed(2)}</td>
                   <td>${fmt(r.sd)}</td>
                   <td>${fmt(r.monto)}</td>
@@ -144,8 +173,9 @@ async function renderAguinaldo() {
         </div>
       </div>
       <div style="margin-top:10px;font-size:.78rem;color:var(--text-muted);">
-        * Días calculados desde el 1 de enero de ${anioActual} (o fecha de ingreso si fue posterior) hasta el 31 de diciembre.
-        Trabajadores con menos de un año reciben proporción según días laborados.
+        * Días calculados desde el 1 de enero de ${anioActual} (o fecha de ingreso si fue posterior) hasta el 31 de diciembre,
+        menos las ausencias sin goce registradas en nómina (faltas y permisos sin goce) — Art. 87 LFT, proporción al tiempo trabajado.
+        Vacaciones, festivos y permisos con goce sí cuentan como tiempo de servicio.
       </div>
     `;
 
@@ -162,13 +192,29 @@ async function _generarPeriodoAguinaldo() {
   const nombre = `Aguinaldo ${anio}`;
 
   try {
-    // Crear período
-    const { data: periodo, error: pErr } = await _sbAG().from('periodos_nomina').insert({
+    // Crear período. Se marca con tipo='aguinaldo' para que la nómina ordinaria
+    // no lo trate como un período de pago normal: sin ese tipo,
+    // generarNominaPeriodo() no filtraba por frecuencia (incluía a TODA la
+    // plantilla) y "Recalcular todo" sobrescribía las percepciones y el neto
+    // con 20 días de salario ordinario que las quincenas de diciembre ya
+    // cubren, dejando aguinaldo_prop huérfano: salario duplicado y aguinaldo
+    // perdido. Ver recalcularTodo() y generarNominaPeriodo() en nomina.js.
+    const baseInsert = {
       empresa_id: CTX.empresa.id,
       nombre,
       fecha_inicio: `${anio}-12-01`,
       fecha_fin:    `${anio}-12-20`,
-    }).select().single();
+      tipo:         'aguinaldo',
+    };
+    let { data: periodo, error: pErr } = await _sbAG().from('periodos_nomina')
+      .insert(baseInsert).select().single();
+    // Tolerancia: el CHECK de periodos_nomina.tipo sólo admite
+    // semanal/quincenal/mensual hasta la migración 54.
+    if (pErr && /periodos_nomina_tipo_check|violates check constraint/i.test(pErr.message || '')) {
+      console.warn('El CHECK de periodos_nomina.tipo no admite "aguinaldo" — aplica la migración 54_migration_periodo_aguinaldo.sql');
+      ({ data: periodo, error: pErr } = await _sbAG().from('periodos_nomina')
+        .insert({ ...baseInsert, tipo: null }).select().single());
+    }
     if (pErr) throw pErr;
 
     // Upsert recibos: bruto en aguinaldo_prop, ISR (Art. 174 RLISR) retenido

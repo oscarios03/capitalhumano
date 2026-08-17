@@ -744,22 +744,31 @@ async function _tab2() {
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
+  // El Art. 47 fr. X exige "MÁS DE TRES faltas de asistencia en un período de
+  // treinta días": la causal nace con la CUARTA. Antes esta sección marcaba
+  // causal de rescisión desde la tercera y ofrecía el acta rescisoria ahí
+  // mismo, con un texto que citaba la fracción — un acta fundada en tres
+  // faltas es una rescisión injustificada y expone al patrón a la liquidación
+  // completa más salarios caídos. Con 1-3 faltas hay seguimiento y acta
+  // FORMAL (Art. 134 fr. IV y Reglamento Interior), que es lo que procede y
+  // además construye el antecedente para la cuarta.
   const seccionA = enRiesgo.length === 0 ? `
     <div class="empty-state" style="padding:24px;">
       <div class="empty-state-icon"><svg class="ic"><use href="#i-check-circle"></use></svg></div>
       <div class="empty-state-title">Sin trabajadores en riesgo</div>
     </div>` : enRiesgo.map(([trabId, {info, fechas}]) => {
-      const pct   = Math.min(100, (fechas.length / 3) * 100);
-      const color = fechas.length >= 3 ? 'var(--red-warn)' : fechas.length === 2 ? 'var(--amber-warn)' : 'var(--gold-primary)';
+      const causal = fechas.length >= FALTAS_CAUSAL_47X;
+      const pct   = Math.min(100, (fechas.length / FALTAS_CAUSAL_47X) * 100);
+      const color = causal ? 'var(--red-warn)' : fechas.length === 3 ? 'var(--amber-warn)' : 'var(--gold-primary)';
       return `
-        <div class="incid-card ${fechas.length>=3?'incid-critica':'incid-riesgo'}">
+        <div class="incid-card ${causal?'incid-critica':'incid-riesgo'}">
           <div class="incid-header">
             <div>
               <strong>${escapeHtml(info?.nombre || trabId)}</strong>
               <span style="font-size:.78rem;color:var(--text-muted);margin-left:6px;">${escapeHtml(info?.puesto)||''}</span>
             </div>
             <div style="display:flex;gap:6px;">
-              ${fechas.length >= 3
+              ${causal
                 ? `<button class="btn-danger btn-sm" onclick="generarActaDesdeAsistencia('${trabId}','rescisoria','falta',${JSON.stringify(fechas)})">
                     Generar Acta Rescisoria
                   </button>`
@@ -775,7 +784,9 @@ async function _tab2() {
           <div style="font-size:.78rem;color:var(--text-muted);margin-top:6px;">
             <strong style="color:${color};">${fechas.length} falta${fechas.length!==1?'s':''}</strong> en 30 días
             · Fechas: ${fechas.map(f=>formatDateShort(f)).join(', ')}
-            ${fechas.length>=3?' · <strong style="color:var(--red-warn);">Art. 47 Fracc. X LFT — causal de rescisión</strong>':''}
+            ${causal
+              ? ' · <strong style="color:var(--red-warn);">Art. 47 Fracc. X LFT — causal de rescisión</strong>'
+              : ` · <span style="color:var(--text-muted);">Faltan ${FALTAS_CAUSAL_47X - fechas.length} para la causal del Art. 47 Fracc. X (más de tres)</span>`}
           </div>
         </div>`;
     }).join('');
@@ -864,7 +875,8 @@ async function _tab2() {
     </div>
     <div class="incid-seccion">
       <div class="incid-seccion-titulo">
-        ● Trabajadores en riesgo — Art. 47 Fracc. X LFT (faltas injustificadas, últimos 30 días)
+        ● Seguimiento de faltas injustificadas (últimos 30 días) — la causal del
+        Art. 47 Fracc. X LFT nace a partir de ${FALTAS_CAUSAL_47X} (más de tres)
       </div>
       ${seccionA}
     </div>
@@ -900,8 +912,17 @@ function generarActaDesdeAsistencia(trabId, tipoActa, tipoIncid, fechas) {
   const fechasStr = fechas.length
     ? `\nFechas de faltas registradas: ${fechas.map(f=>formatDateShort(f)).join(', ')}.`
     : '';
+  // El acta sólo invoca el Art. 47 fr. X cuando la causal EXISTE: la fracción
+  // pide "más de tres faltas", así que nace con la cuarta. Por debajo de ese
+  // umbral el acta se funda en el Art. 134 fr. IV y el Reglamento Interior —
+  // que es lo procedente y, además, construye el antecedente. Afirmar la
+  // causal antes de tiempo convertía el acta en prueba de una rescisión
+  // injustificada.
+  const causal = fechas.length >= FALTAS_CAUSAL_47X;
   const caulaDescrip = tipoIncid === 'falta'
-    ? `El trabajador incurrió en ${fechas.length} falta${fechas.length!==1?'s':''} injustificada${fechas.length!==1?'s':''} en los últimos 30 días, causal de rescisión conforme al Art. 47 Fracc. X de la Ley Federal del Trabajo.${fechasStr}`
+    ? (causal
+        ? `El trabajador incurrió en ${fechas.length} faltas de asistencia injustificadas en un período de treinta días, causal de rescisión conforme al Art. 47 Fracc. X de la Ley Federal del Trabajo.${fechasStr}`
+        : `El trabajador incurrió en ${fechas.length} falta${fechas.length!==1?'s':''} de asistencia injustificada${fechas.length!==1?'s':''} en los últimos 30 días, incumpliendo su obligación de asistir puntualmente al trabajo (Art. 134 Fracc. IV LFT y Reglamento Interior de Trabajo). Se le apercibe de que más de tres faltas en un período de treinta días constituyen causal de rescisión sin responsabilidad para el patrón (Art. 47 Fracc. X LFT).${fechasStr}`)
     : `El trabajador acumuló retardos reiterados en el mes en curso, lo que contraviene el Reglamento Interior de Trabajo y el Art. 134 LFT.${fechasStr}`;
 
   window._actaPreload = {

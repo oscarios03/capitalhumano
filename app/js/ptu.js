@@ -154,12 +154,39 @@ async function calcularPTU() {
 
     let recibos = [];
     if (periodoIds.length) {
-      const { data, error } = await _sbPTU().from('recibos_nomina')
-        .select('trabajador_id,dias_laborados,salario_base,trabajadores(nombre,salario_mensual,periodo_salario,es_puesto_direccion)')
+      let { data, error } = await _sbPTU().from('recibos_nomina')
+        .select('trabajador_id,dias_laborados,dias_falta,dias_falta_justif,dias_permiso_sin,incapacidad_detalle,salario_base,trabajadores(nombre,salario_mensual,periodo_salario,es_puesto_direccion)')
         .in('periodo_id', periodoIds);
+      // Tolerancia: sin las migraciones 36/50 no existen las columnas de
+      // ausencias; se degrada al comportamiento anterior (días pagados).
+      if (error && /dias_(falta_justif|permiso_sin)|incapacidad_detalle/i.test(error.message || '')) {
+        console.warn('Columnas de ausencias no disponibles — el reparto por días usará los días pagados:', error.message);
+        ({ data, error } = await _sbPTU().from('recibos_nomina')
+          .select('trabajador_id,dias_laborados,salario_base,trabajadores(nombre,salario_mensual,periodo_salario,es_puesto_direccion)')
+          .in('periodo_id', periodoIds));
+      }
       if (error) throw error;
       recibos = data || [];
     }
+
+    // Días efectivamente trabajados del recibo (Art. 123 LFT: el reparto es
+    // "en proporción al número de días TRABAJADOS"). recibos_nomina.dias_laborados
+    // son los días PAGADOS —naturales de vigencia menos incapacidad—, así que
+    // usarlos tal cual repartía igual a quien faltó que a quien no.
+    //
+    // Se restan las ausencias no pagadas y se REGRESAN los días de incapacidad
+    // por riesgo de trabajo y maternidad: el Art. 127 fr. IV LFT ordena
+    // considerar en servicio activo a la madre trabajadora en los periodos pre
+    // y postnatales y al accidentado durante la incapacidad temporal, y el
+    // motor de nómina los había restado al suspender el salario.
+    const _diasPTU = (r) => {
+      const base = (r.dias_laborados || 0)
+        - (r.dias_falta || 0) - (r.dias_falta_justif || 0) - (r.dias_permiso_sin || 0);
+      const protegidos = (Array.isArray(r.incapacidad_detalle) ? r.incapacidad_detalle : [])
+        .filter(i => ['riesgo_trabajo','maternidad'].includes(i.tipo))
+        .reduce((s, i) => s + (parseInt(i.dias) || 0), 0);
+      return Math.max(0, base + protegidos);
+    };
 
     // Agrupar por trabajador
     const map = {};
@@ -170,7 +197,7 @@ async function calcularPTU() {
         salarioMensualOrd: calcSalarioDiario(parseFloat(r.trabajadores?.salario_mensual) || 0,
                                              r.trabajadores?.periodo_salario || 'mensual') * 30,
       };
-      map[r.trabajador_id].dias        += r.dias_laborados || 0;
+      map[r.trabajador_id].dias        += _diasPTU(r);
       map[r.trabajador_id].salarioAcum += parseFloat(r.salario_base) || 0;
       map[r.trabajador_id].periodos++;
     }
