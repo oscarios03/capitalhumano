@@ -128,6 +128,8 @@ async function generarReciboNominaBlob(reciboId) {
     dedRows.push(['Desc. faltas justificadas', `${recibo.dias_falta_justif} días × ${fmt(daily)}`, `-${fmt(recibo.monto_falta_justif)}`]);
   if (parseFloat(recibo.monto_permiso_sin||0) > 0)
     dedRows.push(['Desc. permiso sin goce', `${recibo.dias_permiso_sin} días`, `-${fmt(recibo.monto_permiso_sin)}`]);
+  if (parseFloat(recibo.monto_suspension||0) > 0)
+    dedRows.push(['Suspensión disciplinaria', `${recibo.dias_suspension} días × ${fmt(daily)}`, `-${fmt(recibo.monto_suspension)}`]);
   if (parseFloat(recibo.cuota_imss||0) > 0)
     dedRows.push(['Cuota IMSS obrero', `2.25% sobre base`, `-${fmt(recibo.cuota_imss)}`]);
   if (parseFloat(recibo.isr_retenido||0) > 0)

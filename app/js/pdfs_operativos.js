@@ -20,6 +20,8 @@
  *   · Suspensión .......... arts. 42, 43 y 45
  *   · Modificación ........ arts. 5º fr. XIII, 33, 56 y 51 fr. IV
  *   · Solicitud de empleo . art. 47 fr. I
+ *   · Sanción disciplinaria art. 423 fr. X (tope de ocho días y audiencia
+ *                           previa) + arts. 82-84 y 425
  */
 
 const _OP_LINEA = '_______________________________________________';
@@ -759,4 +761,146 @@ function generateSolicitudEmpleo(empresa, datos = {}, sucursal = null, opts = {}
   state.y += 10;
 
   return _salidaDoc(state, u, `solicitud-empleo${d.nombre ? '-' + d.nombre.replace(/\s+/g, '-').toLowerCase() : ''}.pdf`, opts);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  8. NOTIFICACIÓN DE SANCIÓN DISCIPLINARIA (art. 423 fr. X LFT)
+//
+//  El acta administrativa documenta la falta; este documento comunica la
+//  consecuencia. Se separan porque son dos momentos distintos: primero se oye
+//  a la persona trabajadora y se hace constar lo ocurrido, después se resuelve
+//  qué sanción se le impone. Fundirlos en un solo papel es lo que permite
+//  alegar que la sanción estaba decidida antes de escucharla.
+//
+//  Lo que el documento tiene que dejar asentado, y por qué:
+//   · La falta y su fecha — el art. 517 fr. I concede un mes para disciplinar.
+//   · La norma infringida — sin precepto, la sanción no está motivada.
+//   · Que se le oyó ANTES — art. 423 fr. X, segunda parte.
+//   · Los días exactos y que no exceden de ocho — art. 423 fr. X, primera parte.
+//   · Que el salario no se devenga, no que se "descuenta" — arts. 82-84 frente
+//     al art. 110 fr. I: un descuento tendría topes, esto no es un descuento.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const _MEDIDA_TITULOS = {
+  amonestacion_verbal:  'Constancia de Amonestación Verbal',
+  amonestacion_escrita: 'Amonestación por Escrito',
+  suspension:           'Notificación de Suspensión sin Goce de Salario',
+};
+
+/**
+ * @param {Object} medida  Fila de `medidas_disciplinarias`, con `actas`
+ *                         embebido (tipo_falta_label, causal, fecha…).
+ */
+function generateNotificacionSancion(empresa, trab, medida = {}, sucursal = null, opts = {}) {
+  const m = medida || {};
+  const u = resolveUbicacion(empresa, sucursal);
+  const acta = m.actas || {};
+
+  if (!_MEDIDA_TITULOS[m.tipo]) {
+    throw new Error('Indica qué medida disciplinaria se impone: amonestación verbal, amonestación por escrito o suspensión.');
+  }
+  if (!m.acta_id && !acta.fecha) {
+    throw new Error(
+      'La sanción debe apoyarse en un acta administrativa. Sin el acta que documente la falta y la ' +
+      'audiencia previa, el documento comunica un castigo que no tiene con qué acreditarse.'
+    );
+  }
+
+  const esSusp = m.tipo === 'suspension';
+  const fechas = Array.isArray(m.dias_detalle) ? m.dias_detalle : [];
+
+  const state = _initDocLegal(
+    _MEDIDA_TITULOS[m.tipo],
+    'Artículo 423 fracción X de la Ley Federal del Trabajo',
+    u, 'SANC'
+  );
+  _ciudadFecha(state, u.ciudad || '', m.notificada_en || new Date().toISOString().split('T')[0]);
+
+  _p(state, `${trab.nombre}`, { bold: true });
+  _p(state, `${trab.puesto || ''}${trab.departamento ? ` — ${trab.departamento}` : ''}`);
+  _gap(state, 3);
+
+  // ── Antecedente: el acta ────────────────────────────────────────────────
+  _hSeccion(state, 'ANTECEDENTE');
+  _p(state, `Con fecha ${formatDateLong(acta.fecha)} se levantó acta administrativa en la que se hizo constar la conducta que a continuación se precisa, y en cuya diligencia se le concedió el uso de la voz para manifestar lo que a su derecho conviniera.`);
+
+  _table(state, [['Concepto', 'Dato']], [
+    ['Falta',            acta.tipo_falta_label || acta.tipo_falta || ''],
+    ['Fecha del acta',   formatDateLong(acta.fecha)],
+    ['Norma infringida', acta.causal || ''],
+    ['Fundamento de la sanción',
+      (m.fundamento === 'rit'
+        ? 'Reglamento Interior de Trabajo'
+        : 'Ley Federal del Trabajo') +
+      (m.fundamento_detalle ? ` — ${m.fundamento_detalle}` : '')],
+  ]);
+
+  // ── Audiencia previa ────────────────────────────────────────────────────
+  _hSeccion(state, 'DERECHO DE AUDIENCIA');
+  if (m.oido_previamente) {
+    _p(state, `Antes de resolver sobre la sanción se le concedió el derecho a ser oída, en los términos del artículo 423 fracción X de la Ley Federal del Trabajo${m.fecha_audiencia ? `, el día ${formatDateLong(m.fecha_audiencia)}` : ''}. Su manifestación consta en el acta administrativa referida.`);
+  } else {
+    // No se calla ni se disfraza: si no se le oyó, el documento lo dice. Un
+    // papel que afirma una audiencia que no ocurrió es peor que uno que
+    // reconoce el defecto — lo segundo se corrige, lo primero se desmiente.
+    _recuadro(state,
+      'NO SE HIZO CONSTAR QUE SE OYERA A LA PERSONA TRABAJADORA ANTES DE APLICAR LA SANCIÓN. El artículo 423 fracción X de la Ley Federal del Trabajo le concede ese derecho de forma expresa. Antes de entregar esta notificación, concédale audiencia y hágalo constar por escrito.',
+      'warn');
+  }
+
+  // ── Resolución ──────────────────────────────────────────────────────────
+  _hSeccion(state, 'RESOLUCIÓN');
+
+  if (esSusp) {
+    _p(state, `Por lo anterior, ${u.nombre} le impone SUSPENSIÓN EN EL TRABAJO SIN GOCE DE SALARIO por ${m.dias} día${m.dias === 1 ? '' : 's'}, que deberá cumplir del ${formatDateLong(m.fecha_inicio)} al ${formatDateLong(m.fecha_fin)}.`, { bold: true });
+
+    if (fechas.length) {
+      _table(state, [['Días en que se cumple la suspensión']], fechas.map(f => [formatDateLong(f)]));
+    }
+
+    _p(state, `La suspensión NO EXCEDE DE OCHO DÍAS, límite que el artículo 423 fracción X de la Ley Federal del Trabajo impone a esta medida y que no admite pacto en contrario.`);
+    _p(state, `Durante esos días no deberá presentarse a laborar y NO SE DEVENGARÁ SALARIO, por no prestarse el servicio (artículos 82 a 84 de la Ley Federal del Trabajo). No se trata de un descuento a su salario, sino de días que no se generan; por ello no le resultan aplicables los límites del artículo 110 fracción I.`);
+    _p(state, `Concluida la suspensión deberá reincorporarse a sus labores en el horario ordinario. La relación de trabajo NO SE INTERRUMPE ni se afecta su antiguedad.`, { bold: true });
+  } else {
+    const cual = m.tipo === 'amonestacion_verbal' ? 'AMONESTACIÓN VERBAL' : 'AMONESTACIÓN POR ESCRITO';
+    _p(state, `Por lo anterior, ${u.nombre} le impone ${cual}, sin efecto alguno sobre su salario ni sobre su antiguedad.`, { bold: true });
+    if (m.tipo === 'amonestacion_escrita') {
+      _p(state, `Copia de la presente se integra a su expediente personal.`);
+    }
+    _p(state, `Se le APERCIBE de que, de reincidir en la conducta descrita, podrá ser sujeta de medidas disciplinarias más severas conforme a las disposiciones disciplinarias del Reglamento Interior de Trabajo, incluida la suspensión sin goce de salario y, en su caso, la rescisión de la relación de trabajo sin responsabilidad para el patron en términos del artículo 47 de la Ley Federal del Trabajo.`);
+  }
+
+  if (m.observaciones) {
+    _hSeccion(state, 'OBSERVACIONES');
+    _p(state, m.observaciones);
+  }
+
+  // ── Nota sobre el reglamento ────────────────────────────────────────────
+  if (m.fundamento === 'rit' && !(empresa?.rit_depositado && empresa?.rit_fecha_deposito)) {
+    _recuadro(state,
+      'Esta sanción se funda en el Reglamento Interior de Trabajo y la empresa no tiene registrado su depósito ante el Centro Federal de Conciliación y Registro Laboral. El artículo 425 de la Ley Federal del Trabajo establece que el reglamento surtira efectos a partir de la fecha de su depósito: sin él, la sanción se sostiene únicamente en las obligaciones que la propia Ley impone a la persona trabajadora.',
+      'warn');
+  }
+
+  _p(state, `Se le entrega copia de la presente. La recepción de este documento no implica conformidad con su contenido.`,
+     { fontSize: 8.5, color: [110,110,110] });
+
+  _gap(state, 8);
+  const { ml, tw } = state;
+  const colW = tw / 2 - 8;
+  const y0 = state.y;
+  const y1 = _firmaConIdentificacion(state, 'POR EL PATRON', u.representante,
+    null, u.domicilio, ml, colW);
+  state.y = y0;
+  const y2 = _firmaConIdentificacion(state, 'RECIBI — LA PERSONA TRABAJADORA', trab.nombre,
+    trab.num_identificacion, trab.domicilio, ml + colW + 16, colW);
+  state.y = Math.max(y1, y2) + 8;
+
+  // Testigos: si la persona se niega a firmar el acuse, son la única forma de
+  // acreditar que la notificación se le hizo.
+  if (m.testigo1_nombre || m.testigo2_nombre) {
+    _bloqueTestigos(state, m);
+  }
+
+  return _salidaDoc(state, u, _nombreArchivo(esSusp ? 'suspensión-disciplinaria' : 'amonestación', trab), opts);
 }

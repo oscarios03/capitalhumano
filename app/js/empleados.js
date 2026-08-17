@@ -1451,7 +1451,7 @@ async function renderPerfilEmpleado(id) {
   const _gen = typeof _navGen !== 'undefined' ? _navGen : 0;
   if (!id) { navigate('empleados'); return; }
   try {
-    const [trab, actas, contratos, asistencia, histSalarios, docsExp] = await Promise.all([
+    const [trab, actas, contratos, asistencia, histSalarios, docsExp, medidas] = await Promise.all([
       db.getTrabajador(id),
       db.getActas({ trabajadorId: id }),
       db.getContratos(id),
@@ -1459,6 +1459,9 @@ async function renderPerfilEmpleado(id) {
       db.getHistorialSalarios(id).catch(() => []),
       window.supabase.from('documentos_trabajador').select('tipo_documento')
         .eq('trabajador_id', id).then(r => r.data || []).catch(() => []),
+      // Sanciones impuestas mediante acta (migración 55). Degrada a vacío
+      // mientras la migración no esté aplicada.
+      db.getMedidasDisciplinarias({ trabajadorId: id }).catch(() => []),
     ]);
     const sucursal = trab.sucursal_id ? await db.getSucursal(trab.sucursal_id) : null;
     if (!trab) { navigate('empleados'); return; }
@@ -1521,7 +1524,7 @@ async function renderPerfilEmpleado(id) {
       <div class="tabs animate-in">
         <button class="tab-btn active" onclick="switchTab(this,'tab-datos')">Datos</button>
         <button class="tab-btn" onclick="switchTab(this,'tab-asistencia')">Asistencia (${asistencia.length})</button>
-        <button class="tab-btn" onclick="switchTab(this,'tab-actas')">Actas (${actas.length})</button>
+        <button class="tab-btn" onclick="switchTab(this,'tab-actas')">Actas y sanciones (${actas.length}${medidas.length ? ' / ' + medidas.length : ''})</button>
         <button class="tab-btn" onclick="switchTab(this,'tab-contratos')">Contratos (${contratos.length})</button>
         <button class="tab-btn" onclick="switchTab(this,'tab-salarios')">Salarios (${histSalarios.length})</button>
         <button class="tab-btn" onclick="switchTab(this,'tab-expediente');renderTabExpediente('${id}')">Expediente</button>
@@ -1595,6 +1598,15 @@ async function renderPerfilEmpleado(id) {
           ${trab.estado === 'activo' ? `<button class="btn-primary btn-sm" onclick="showModalActa('${id}')">+ Nueva acta</button>` : ''}
         </div>
         ${tablaActas(actas, trab)}
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:22px 0 14px;">
+          <div>
+            <strong>Sanciones impuestas</strong>
+            <div style="font-size:.72rem;color:var(--text-muted);margin-top:2px;">Art. 423 fracc. X LFT — suspensión máxima de ocho días</div>
+          </div>
+          ${trab.estado === 'activo' ? `<button class="btn-secondary btn-sm" onclick="navigate('medidas')">Ver medidas disciplinarias</button>` : ''}
+        </div>
+        ${typeof tablaMedidasTrabajador === 'function' ? tablaMedidasTrabajador(medidas) : ''}
       </div>
 
       <div id="tab-contratos" style="display:none;" class="animate-in">

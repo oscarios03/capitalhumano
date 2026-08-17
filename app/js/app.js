@@ -143,6 +143,7 @@ function _renderRoute(route, param) {
     checador:      renderChecador,
     nomina:        renderNomina,
     disciplinario: renderDisciplinario,
+    medidas:       renderMedidas,
     // Con param: preselecciona al trabajador (lo usan el perfil del empleado y
     // las alertas). Sin la arrow, el id del hash se perdía y renderBajas abría
     // siempre el selector vacío.

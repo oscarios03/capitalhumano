@@ -175,6 +175,102 @@ const db = {
     return data;
   },
 
+  // Medidas disciplinarias (migración 55) — suspensiones y amonestaciones
+  // impuestas mediante acta administrativa (art. 423 fr. X LFT).
+  async getMedidasDisciplinarias(filtros = {}) {
+    let q = _q().from('medidas_disciplinarias')
+      .select('*, trabajadores(nombre, puesto, telefono), ' +
+              'actas(id, fecha, tipo, tipo_falta, tipo_falta_label, causal, manifestacion_trabajador)')
+      .order('creado_en', { ascending:false });
+    if (filtros.trabajadorId) q = q.eq('trabajador_id', filtros.trabajadorId);
+    if (filtros.tipo)         q = q.eq('tipo', filtros.tipo);
+    if (filtros.estado)       q = q.eq('estado', filtros.estado);
+    const { data, error } = await q;
+    if (error) throw error;
+    return data || [];
+  },
+
+  async getMedidaDisciplinaria(id) {
+    const { data, error } = await _q().from('medidas_disciplinarias')
+      .select('*, trabajadores(nombre, puesto, telefono), actas(*)')
+      .eq('id', id).single();
+    if (error) throw error;
+    return data;
+  },
+
+  /**
+   * Actas que todavía no tienen una sanción vigente registrada.
+   *
+   * Es la lista que alimenta "+ Registrar sanción": el módulo sólo permite
+   * sancionar a partir de un acta ya levantada, y una misma acta no puede
+   * sostener dos castigos vigentes por los mismos hechos.
+   */
+  async getActasSinMedida() {
+    const [actasRes, medidasRes] = await Promise.all([
+      _q().from('actas')
+        .select('id, trabajador_id, fecha, tipo, tipo_falta, tipo_falta_label, causal, descripcion, manifestacion_trabajador, trabajadores(nombre, puesto)')
+        .order('fecha', { ascending:false }),
+      _q().from('medidas_disciplinarias').select('acta_id').eq('estado', 'vigente'),
+    ]);
+    if (actasRes.error)   throw actasRes.error;
+    if (medidasRes.error) throw medidasRes.error;
+    const conMedida = new Set((medidasRes.data || []).map(m => m.acta_id));
+    return (actasRes.data || []).filter(a => !conMedida.has(a.id));
+  },
+
+  async createMedidaDisciplinaria(datos, empresaId) {
+    const { data, error } = await _q().from('medidas_disciplinarias')
+      .insert({ ...datos, empresa_id: empresaId }).select().single();
+    if (error) throw error;
+    return data;
+  },
+
+  async updateMedidaDisciplinaria(id, datos) {
+    const { data, error } = await _q().from('medidas_disciplinarias')
+      .update(datos).eq('id', id).select().single();
+    if (error) throw error;
+    return data;
+  },
+
+  /**
+   * Días de suspensión ya escritos en asistencia para un rango.
+   * Sirve para no duplicarlos al reintentar y para poder retirarlos si la
+   * medida se cancela antes de ejecutarse.
+   */
+  async getAsistenciaRango(trabajadorId, desde, hasta) {
+    const { data, error } = await _q().from('asistencia')
+      .select('*').eq('trabajador_id', trabajadorId)
+      .gte('fecha', desde).lte('fecha', hasta).order('fecha');
+    if (error) throw error;
+    return data || [];
+  },
+
+  /**
+   * Marca (upsert) los días de una suspensión en el control de asistencia.
+   * Va por `trabajador_id,fecha`, que es el UNIQUE de la tabla (migración 03),
+   * así que sobrescribe el registro previo del día en vez de duplicarlo.
+   */
+  async marcarDiasSuspension(trabajadorId, fechas, empresaId, observaciones) {
+    if (!fechas || !fechas.length) return [];
+    const filas = fechas.map(f => ({
+      empresa_id: empresaId, trabajador_id: trabajadorId, fecha: f,
+      tipo: 'suspension', observaciones: observaciones || null,
+    }));
+    const { data, error } = await _q().from('asistencia')
+      .upsert(filas, { onConflict: 'trabajador_id,fecha' }).select();
+    if (error) throw error;
+    return data || [];
+  },
+
+  /** Retira los días de suspensión de asistencia (al cancelar la medida). */
+  async borrarDiasSuspension(trabajadorId, fechas) {
+    if (!fechas || !fechas.length) return;
+    const { error } = await _q().from('asistencia')
+      .delete().eq('trabajador_id', trabajadorId)
+      .eq('tipo', 'suspension').in('fecha', fechas);
+    if (error) throw error;
+  },
+
   // Contratos
   async getContratos(trabajadorId) {
     const { data, error } = await _q().from('contratos')

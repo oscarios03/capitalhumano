@@ -676,12 +676,16 @@ async function _repGenAusentismo() {
     const porSuc = {};
     (data || []).forEach(a => {
       const key = a.trabajadores?.sucursal_id || '__sin__';
-      if (!porSuc[key]) porSuc[key] = { nombre: sucNombre(a.trabajadores?.sucursal_id), falta: 0, retardo: 0, incapacidad: 0, permiso: 0, otro: 0 };
+      if (!porSuc[key]) porSuc[key] = { nombre: sucNombre(a.trabajadores?.sucursal_id), falta: 0, retardo: 0, incapacidad: 0, permiso: 0, suspension: 0, otro: 0 };
       const t = a.tipo || '';
       if (t === 'falta' || t === 'falta_justif') porSuc[key].falta++;
       else if (t === 'retardo' || t === 'retardo_grave') porSuc[key].retardo++;
       else if (t === 'incapacidad') porSuc[key].incapacidad++;
       else if (t === 'permiso_goce' || t === 'permiso_sin') porSuc[key].permiso++;
+      // La suspensión disciplinaria lleva columna propia: no es un permiso
+      // (no la pide el trabajador) ni una falta (no es incumplimiento suyo,
+      // es la sanción que se le impuso).
+      else if (t === 'suspension') porSuc[key].suspension++;
       else if (t && t !== 'asistencia' && t !== 'descanso' && t !== 'festivo' && t !== 'vacaciones') porSuc[key].otro++;
     });
     const filas = Object.values(porSuc).sort((a,b) => (b.falta+b.retardo+b.incapacidad) - (a.falta+a.retardo+a.incapacidad));
@@ -700,12 +704,12 @@ async function _repGenAusentismo() {
         </div>
         <div class="table-wrap" style="margin-top:12px;">
           <table class="data-table">
-            <thead><tr><th>Sucursal</th><th>Faltas</th><th>Retardos</th><th>Incapacidades</th><th>Permisos</th><th>Otro</th><th>Total incidencias</th></tr></thead>
+            <thead><tr><th>Sucursal</th><th>Faltas</th><th>Retardos</th><th>Incapacidades</th><th>Permisos</th><th>Suspensiones</th><th>Otro</th><th>Total incidencias</th></tr></thead>
             <tbody>${filas.map(f => `<tr>
               <td><strong>${f.nombre}</strong></td>
               <td>${f.falta||'—'}</td><td>${f.retardo||'—'}</td><td>${f.incapacidad||'—'}</td>
-              <td>${f.permiso||'—'}</td><td>${f.otro||'—'}</td>
-              <td><strong>${f.falta+f.retardo+f.incapacidad+f.permiso+f.otro}</strong></td>
+              <td>${f.permiso||'—'}</td><td>${f.suspension||'—'}</td><td>${f.otro||'—'}</td>
+              <td><strong>${f.falta+f.retardo+f.incapacidad+f.permiso+f.suspension+f.otro}</strong></td>
             </tr>`).join('')}</tbody>
           </table>
         </div>
@@ -718,7 +722,8 @@ function _exportarAusentismoXLSX() {
   if (!window.XLSX || !window._repDataAusentismo) return;
   const ws = XLSX.utils.json_to_sheet(window._repDataAusentismo.map(f => ({
     'Sucursal': f.nombre, 'Faltas': f.falta, 'Retardos': f.retardo, 'Incapacidades': f.incapacidad,
-    'Permisos': f.permiso, 'Otro': f.otro, 'Total incidencias': f.falta+f.retardo+f.incapacidad+f.permiso+f.otro,
+    'Permisos': f.permiso, 'Suspensiones': f.suspension, 'Otro': f.otro,
+    'Total incidencias': f.falta+f.retardo+f.incapacidad+f.permiso+f.suspension+f.otro,
   })));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Ausentismo');

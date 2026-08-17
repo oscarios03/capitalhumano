@@ -18,6 +18,11 @@ const TIPO_ASIST = {
   permiso_sin:  { label:'Permiso s/ goce',      icono:'', cls:'asist-psin'    },
   descanso:     { label:'Descanso semanal',     icono:'', cls:'asist-desc'    },
   festivo:      { label:'Día festivo oficial',  icono:'', cls:'asist-festivo' },
+  // `soloSistema`: no se puede elegir a mano en el registro diario. Un día de
+  // suspensión disciplinaria sólo lo escribe el módulo de Medidas
+  // Disciplinarias, a partir de un acta administrativa: capturarlo suelto
+  // produciría un castigo sin acta que lo acredite (art. 423 fr. X LFT).
+  suspension:   { label:'Suspensión disciplinaria', icono:'', cls:'asist-susp', soloSistema:true },
 };
 
 // Respaldo de festivos oficiales SOLO para 2026, por si la migración 15 no
@@ -185,7 +190,12 @@ async function _tab1() {
     let tipoDef = reg?.tipo || (esFestivo ? 'festivo' : (t.dia_descanso === diaSemana ? 'descanso' : esFinSem ? 'descanso' : 'asistencia'));
     const cfg   = TIPO_ASIST[tipoDef] || TIPO_ASIST.asistencia;
 
+    // Los tipos `soloSistema` no se ofrecen para captura manual, pero sí se
+    // muestran cuando el día YA está registrado así: quitarlos de la lista
+    // haría que el select cayera en otra opción y la sanción se borrara sola
+    // al guardar el registro diario.
     const tipoOpts = Object.entries(TIPO_ASIST)
+      .filter(([v,c]) => !c.soloSistema || tipoDef === v)
       .map(([v,c]) => `<option value="${v}" ${tipoDef===v?'selected':''}>${c.icono} ${c.label}</option>`)
       .join('');
 

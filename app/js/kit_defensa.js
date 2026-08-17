@@ -241,6 +241,24 @@ async function _generarKitDefensa() {
           } catch(e) { errores.push(`Acta ${a.id}: ${e.message}`); }
         }
         if (actas?.length) { indice.push(['Actas administrativas', '04-actas/', `${actas.length} archivo(s)`]); hallado.actas = actas.length; }
+
+        // Notificaciones de sanción (migración 55). Van junto a las actas
+        // porque son su consecuencia: el acta prueba la falta, la
+        // notificación prueba que la sanción se impuso y se comunicó. Sin
+        // ella, la progresividad disciplinaria no se puede acreditar.
+        const { data: medidas } = await sb.from('medidas_disciplinarias')
+          .select('*, actas(id, fecha, tipo_falta, tipo_falta_label, causal)')
+          .eq('trabajador_id', _KIT.trabajadorId).order('creado_en');
+        let nSanciones = 0;
+        for (const m of (medidas || [])) {
+          try {
+            const f = (m.notificada_en || m.creado_en || '').split('T')[0];
+            zip.file(`04-actas/sanciones/${f}-${m.tipo}.pdf`,
+              generateNotificacionSancion(empresa, t, m, sucursal, { asBlob: true }));
+            nSanciones++;
+          } catch(e) { errores.push(`Sanción ${m.id}: ${e.message}`); }
+        }
+        if (nSanciones) indice.push(['Notificaciones de sanción', '04-actas/sanciones/', `${nSanciones} archivo(s)`]);
       } catch(e) { errores.push('Actas: ' + e.message); }
     }
 
