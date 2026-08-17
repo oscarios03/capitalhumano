@@ -497,6 +497,8 @@ async function _tabPeriodos() {
                     <button class="btn-primary btn-sm" onclick="verDetallePeriodo('${p.id}')">Ver detalle</button>
                     ${cnt.n > 0 ? `
                       <button class="btn-secondary btn-sm" onclick="exportarSPEI('${p.id}')">SPEI</button>
+                      <button class="btn-secondary btn-sm" onclick="vistaPreviaRecibos('${p.id}', null, this)"
+                        title="Vista previa del recibo imprimible (PDF)"><svg class="ic"><use href="#i-printer"></use></svg></button>
                       <button class="btn-secondary btn-sm" onclick="descargarZIPRecibos('${p.id}')">ZIP</button>` : ''}
                     ${!p.cerrado ? `<button class="btn-secondary btn-sm" onclick="cerrarPeriodo('${p.id}', this)">✓ Cerrar</button>` : ''}
                     <button class="btn-sm" style="background:rgba(192,57,43,.12);color:var(--red-warn);border:1px solid rgba(192,57,43,.3);" onclick="confirmarEliminarPeriodo('${p.id}','${escapeAttrJs(p.nombre)}',${cnt.n})"><svg class="ic"><use href="#i-trash"></use></svg></button>
@@ -1189,6 +1191,7 @@ async function _tabDetalle() {
     <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
       <button class="btn-secondary" onclick="recalcularTodo(this)">Recalcular todo</button>
       <button class="btn-secondary" onclick="exportarSPEI('${_N.periodoActualId}')">Exportar SPEI</button>
+      <button class="btn-secondary" onclick="vistaPreviaRecibos('${_N.periodoActualId}', null, this)" title="Revisa el recibo imprimible de cada trabajador antes de exportar">Vista previa del recibo</button>
       <button class="btn-secondary" onclick="descargarZIPRecibos('${_N.periodoActualId}')">Descargar todos los recibos (ZIP)</button>
       <button class="btn-secondary" onclick="imprimirNominaEfectivo('${_N.periodoActualId}')" title="Listado con línea de firma para quien recibe pago en efectivo o mixto">Nómina en efectivo</button>
     </div>
@@ -1252,6 +1255,8 @@ async function _tabDetalle() {
                       title="${r.estado === 'aprobado' ? 'Recibo aprobado — descargar PDF' : 'Previsualizar y aprobar'}">
                       ${r.estado === 'aprobado' ? 'PDF' : 'Ver'}
                     </button>
+                    <button class="btn-secondary btn-sm" onclick="vistaPreviaRecibos('${_N.periodoActualId}', '${r.id}', this)"
+                      title="Vista previa del recibo imprimible (PDF)"><svg class="ic"><use href="#i-printer"></use></svg></button>
                     <button class="btn-secondary btn-sm" onclick="editarReciboInline('${r.id}')"><svg class="ic"><use href="#i-pencil"></use></svg></button>
                     ${htmlBotonWhatsApp(r.trabajadores?.telefono, `Hola ${r.trabajadores?.nombre||''}, tu recibo de nómina del período ${periodo?.nombre||''} (${formatDateShort(periodo?.fecha_inicio)} – ${formatDateShort(periodo?.fecha_fin)}) ya está listo. Neto a pagar: ${fmt(r.neto_pagar)}. Descárgalo desde la plataforma.`, { ocultarSiFalta: true })}
                   </div>
@@ -2757,7 +2762,7 @@ async function imprimirNominaEfectivo(periodoId) {
 
   generateNominaEfectivoPDF(CTX.empresa, periodo, filas);
 }
-async function descargarZIPRecibos(periodoId) {
+async function descargarZIPRecibos(periodoId, btnOrigen = null) {
   if (typeof JSZip === 'undefined') {
     alert('JSZip no está cargado. Verifica que esté incluido en app.html.');
     return;
@@ -2771,7 +2776,9 @@ async function descargarZIPRecibos(periodoId) {
 
   if (!recibos?.length) { alert('Sin recibos para descargar.'); return; }
 
-  const btn = document.querySelector(`[onclick="descargarZIPRecibos('${periodoId}')"]`);
+  // Quien llama desde un botón propio (p. ej. el visor de vista previa) lo pasa;
+  // los botones de las tablas se siguen localizando por su onclick.
+  const btn = btnOrigen || document.querySelector(`[onclick="descargarZIPRecibos('${periodoId}')"]`);
   btnCargando(btn, 'Generando ZIP…');
 
   try {
@@ -2791,6 +2798,221 @@ async function descargarZIPRecibos(periodoId) {
   } catch(e) { alert('Error: ' + e.message); }
   finally {
     btnRestaurar(btn);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  VISTA PREVIA DEL IMPRIMIBLE (visor flotante)
+//  Muestra el PDF REAL del recibo —el mismo blob que se empaqueta en el ZIP—
+//  para revisarlo antes de exportar. Es solo lectura: no aprueba, no guarda ni
+//  recalcula nada. El desglose editable sigue viviendo en descargarReciboNomina().
+// ═══════════════════════════════════════════════════════════════════════════
+let _vpR = { recibos: [], idx: 0, url: null, periodoId: null };
+
+/** Blob del recibo con el generador de pdfs.js; si no está cargado, el interno. */
+async function _blobReciboPDF(reciboId) {
+  return typeof generarReciboNominaBlob === 'function'
+    ? await generarReciboNominaBlob(reciboId)
+    : await _generarReciboNominaBlob(reciboId);
+}
+
+/** Un recibo pesa cientos de KB: sin revocar, el blob queda retenido hasta recargar. */
+function _vpLiberarURL() {
+  if (_vpR.url) { URL.revokeObjectURL(_vpR.url); _vpR.url = null; }
+}
+
+function cerrarVistaPreviaRecibo() {
+  _vpLiberarURL();
+  closeModal();
+}
+
+/**
+ * Abre el visor flotante del recibo imprimible.
+ * @param {string} periodoId          período cuyos recibos se recorren
+ * @param {string|null} reciboId      recibo con el que abrir (por defecto, el primero)
+ * @param {HTMLElement|null} btn      botón que disparó la acción (estado de carga)
+ */
+async function vistaPreviaRecibos(periodoId, reciboId = null, btn = null) {
+  if (typeof window.jspdf === 'undefined') {
+    alert('jsPDF no está cargado. Verifica que esté incluido en app.html.');
+    return;
+  }
+  btnCargando(btn, 'Abriendo…');
+  try {
+    // Si el período abierto es el del detalle se reutiliza lo ya cargado; desde
+    // la lista de períodos hay que consultarlo.
+    let lista = (periodoId === _N.periodoActualId && _N.recibos?.length) ? _N.recibos : null;
+    if (!lista) {
+      const { data } = await _sbN()
+        .from('recibos_nomina')
+        .select('id, folio, neto_pagar, trabajadores(nombre)')
+        .eq('periodo_id', periodoId)
+        .eq('empresa_id', CTX.empresa.id)
+        .order('created_at');
+      lista = data || [];
+    }
+    if (!lista.length) {
+      showToast('Este período todavía no tiene recibos generados.', 'warn');
+      return;
+    }
+
+    const items = lista.map(r => ({
+      id: r.id, folio: r.folio || '', neto: r.neto_pagar,
+      nombre: r.trabajadores?.nombre || 'Sin nombre',
+    }));
+    const pos = reciboId ? items.findIndex(x => x.id === reciboId) : 0;
+
+    _vpLiberarURL();   // por si quedó vivo el blob de una apertura anterior
+    _vpR = { recibos: items, idx: pos >= 0 ? pos : 0, url: null, periodoId };
+    _vpAbrirVisor();
+    await _vpRender();
+  } catch(e) {
+    alert('Error al abrir la vista previa: ' + (e.message || e));
+  } finally {
+    btnRestaurar(btn);
+  }
+}
+
+/** Estructura del modal. El PDF se inyecta después, en _vpRender(). */
+function _vpAbrirVisor() {
+  showModal(`
+    <div class="modal animate-in" style="max-width:940px;width:96vw;padding:0;display:flex;flex-direction:column;max-height:94vh;">
+
+      <div class="modal-header" style="background:var(--navy-deep);border-radius:var(--radius-lg) var(--radius-lg) 0 0;padding:14px 20px;margin:0;flex-shrink:0;">
+        <div style="min-width:0;">
+          <div class="modal-title" style="color:#fff;font-size:1rem;">Vista previa del recibo</div>
+          <div id="vp-sub" style="font-size:.75rem;color:rgba(255,255,255,.55);margin-top:2px;">Generando PDF…</div>
+        </div>
+        <button class="modal-close" onclick="cerrarVistaPreviaRecibo()" style="color:#fff;" aria-label="Cerrar vista previa">×</button>
+      </div>
+
+      <!-- Navegación entre trabajadores del período -->
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;
+                  padding:10px 16px;background:var(--bg-surface);border-bottom:1px solid var(--border);">
+        <button class="btn-secondary btn-sm" id="vp-prev" onclick="vistaPreviaMover(-1)">← Anterior</button>
+        <select class="form-input" id="vp-select" onchange="vistaPreviaIr(this.value)"
+                aria-label="Recibo a previsualizar"
+                style="max-width:320px;height:34px;padding:4px 8px;font-size:.82rem;"></select>
+        <button class="btn-secondary btn-sm" id="vp-next" onclick="vistaPreviaMover(1)">Siguiente →</button>
+        <span id="vp-pos" style="font-size:.78rem;color:var(--text-muted);margin-left:auto;"></span>
+      </div>
+
+      <!-- Visor del PDF -->
+      <div style="flex:1;min-height:0;background:#525659;position:relative;">
+        <div id="vp-estado" role="status"
+             style="position:absolute;inset:0;display:grid;place-items:center;text-align:center;
+                    padding:20px;color:#e6e8ec;font-size:.85rem;"></div>
+        <iframe id="vp-frame" title="Recibo de nómina en PDF"
+                style="width:100%;height:68vh;border:0;display:none;"></iframe>
+      </div>
+
+      <div class="modal-footer" style="margin:0;padding:12px 16px;border-top:1px solid var(--border);flex-wrap:wrap;gap:8px;flex-shrink:0;">
+        <span style="font-size:.72rem;color:var(--text-muted);margin-right:auto;max-width:340px;">
+          Documento imprimible tal como se exporta en el ZIP (Arts. 82, 88 y 132 fr. VII LFT).
+        </span>
+        <button class="btn-secondary" onclick="cerrarVistaPreviaRecibo()">Cerrar</button>
+        <button class="btn-secondary" onclick="vistaPreviaImprimir()">Imprimir</button>
+        <button class="btn-secondary" onclick="vistaPreviaDescargarPDF()">Descargar este PDF</button>
+        <button class="btn-primary" onclick="vistaPreviaDescargarZIP(this)">Descargar todos (ZIP)</button>
+      </div>
+    </div>
+  `);
+
+  // closeModal() —clic en el fondo o Escape— borra el modal sin avisar, así que
+  // se observa el contenedor para revocar el blob cuando el visor desaparece.
+  const cont = document.getElementById('modal-container');
+  if (cont) {
+    const obs = new MutationObserver(() => {
+      if (!document.getElementById('vp-frame')) { _vpLiberarURL(); obs.disconnect(); }
+    });
+    obs.observe(cont, { childList: true, subtree: true });
+  }
+}
+
+/** Genera y pinta el PDF del recibo en curso. */
+async function _vpRender() {
+  const r     = _vpR.recibos[_vpR.idx];
+  const frame = document.getElementById('vp-frame');
+  if (!r || !frame) return;   // el visor se cerró
+
+  const estado = document.getElementById('vp-estado');
+  const sel    = document.getElementById('vp-select');
+  const sub    = document.getElementById('vp-sub');
+  const pos    = document.getElementById('vp-pos');
+  const prev   = document.getElementById('vp-prev');
+  const next   = document.getElementById('vp-next');
+
+  if (sel && sel.options.length !== _vpR.recibos.length) {
+    sel.innerHTML = _vpR.recibos
+      .map((x, i) => `<option value="${i}">${escapeHtml(x.nombre)} — ${fmt(x.neto)}</option>`).join('');
+  }
+  if (sel)  sel.value = String(_vpR.idx);
+  if (pos)  pos.textContent = `Recibo ${_vpR.idx + 1} de ${_vpR.recibos.length}`;
+  if (prev) prev.disabled = _vpR.idx === 0;
+  if (next) next.disabled = _vpR.idx >= _vpR.recibos.length - 1;
+  if (sub)  sub.textContent = [r.nombre, r.folio ? `Folio: ${r.folio}` : ''].filter(Boolean).join('  ·  ');
+
+  frame.style.display = 'none';
+  if (estado) { estado.style.display = 'grid'; estado.textContent = 'Generando PDF…'; }
+
+  try {
+    const blob = await _blobReciboPDF(r.id);
+    // Generar el PDF tarda: el usuario pudo cambiar de recibo o cerrar el visor.
+    if (!document.getElementById('vp-frame') || _vpR.recibos[_vpR.idx]?.id !== r.id) return;
+    if (!blob) throw new Error('No se pudo generar el PDF del recibo.');
+
+    _vpLiberarURL();
+    _vpR.url  = URL.createObjectURL(blob);
+    frame.src = _vpR.url;
+    frame.style.display = 'block';
+    if (estado) estado.style.display = 'none';
+  } catch(e) {
+    if (estado) {
+      estado.style.display = 'grid';
+      estado.textContent = 'No se pudo generar el PDF: ' + (e.message || e);
+    }
+  }
+}
+
+function vistaPreviaMover(delta) {
+  const nuevo = _vpR.idx + delta;
+  if (nuevo < 0 || nuevo >= _vpR.recibos.length) return;
+  _vpR.idx = nuevo;
+  _vpRender();
+}
+
+function vistaPreviaIr(valor) {
+  const i = parseInt(valor, 10);
+  if (isNaN(i) || i < 0 || i >= _vpR.recibos.length) return;
+  _vpR.idx = i;
+  _vpRender();
+}
+
+/** Descarga el PDF ya generado; no se revoca la URL porque el iframe la sigue usando. */
+function vistaPreviaDescargarPDF() {
+  const r = _vpR.recibos[_vpR.idx];
+  if (!r || !_vpR.url) return;
+  const a = document.createElement('a');
+  a.href = _vpR.url;
+  a.download = `recibo-${(r.nombre || r.id).replace(/\s+/g,'-').toLowerCase()}.pdf`;
+  a.click();
+}
+
+function vistaPreviaDescargarZIP(btn) {
+  if (!_vpR.periodoId) return;
+  return descargarZIPRecibos(_vpR.periodoId, btn);
+}
+
+function vistaPreviaImprimir() {
+  const frame = document.getElementById('vp-frame');
+  if (!frame || !_vpR.url) return;
+  try {
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+  } catch(e) {
+    // Hay navegadores que no dejan imprimir el visor de PDF embebido: se abre
+    // en pestaña propia para que el usuario imprima desde ahí.
+    window.open(_vpR.url, '_blank');
   }
 }
 
