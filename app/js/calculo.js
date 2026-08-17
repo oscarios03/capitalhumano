@@ -1390,27 +1390,89 @@ function montoEnLetras(monto) {
   let entero    = Math.floor(redondeado + 1e-9);
   let centavos  = Math.round((redondeado - entero) * 100);
   if (centavos === 100) { entero += 1; centavos = 0; }
-  return `${numToWords(entero)} PESOS ${String(centavos).padStart(2, '0')}/100 M.N.`;
+  // "UN PESO", no "UN PESOS": el importe de un peso aparece poco, pero cuando
+  // aparece está en un documento que se firma.
+  const unidad  = entero === 1 ? 'PESO' : 'PESOS';
+  const letras  = numToWords(entero);
+  // "MILLÓN" y "BILLÓN" son sustantivos, no adjetivos numerales: exigen "de"
+  // ante lo contado cuando la cifra termina en ellos ("UN MILLÓN DE PESOS"),
+  // pero no cuando les sigue otra cantidad ("UN MILLÓN DOSCIENTOS CINCUENTA
+  // MIL PESOS").
+  const de = /\b(MILLÓN|MILLONES|BILLÓN|BILLONES)$/.test(letras) ? 'DE ' : '';
+  return `${letras} ${de}${unidad} ${String(centavos).padStart(2, '0')}/100 M.N.`;
+}
+
+// ── Tablas de la escala española ────────────────────────────────────────────
+// Del 0 al 29 se escriben en una sola palabra, así que van en una sola tabla:
+// tratarlos con la regla "decena Y unidad" producía "VEINTE Y DOS".
+//
+// Las unidades usan la forma APOCOPADA (UN, VEINTIÚN) y no la plena (UNO,
+// VEINTIUNO) porque en un importe el número siempre acompaña a un sustantivo
+// masculino — PESO, MIL, MILLÓN — y ante él se apocopa siempre: "VEINTIÚN
+// PESOS", "TREINTA Y UN MIL", "CIENTO UN PESOS".
+const _NW_UNIDADES = ['', 'UN', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE',
+  'DIEZ', 'ONCE', 'DOCE', 'TRECE', 'CATORCE', 'QUINCE', 'DIECISÉIS', 'DIECISIETE', 'DIECIOCHO',
+  'DIECINUEVE', 'VEINTE', 'VEINTIÚN', 'VEINTIDÓS', 'VEINTITRÉS', 'VEINTICUATRO', 'VEINTICINCO',
+  'VEINTISÉIS', 'VEINTISIETE', 'VEINTIOCHO', 'VEINTINUEVE'];
+const _NW_DECENAS  = ['', '', '', 'TREINTA', 'CUARENTA', 'CINCUENTA', 'SESENTA', 'SETENTA',
+  'OCHENTA', 'NOVENTA'];
+// CIENTO, no CIEN: "CIEN" sólo va solo (100 exacto). Con cualquier resto es
+// "CIENTO CINCUENTA", "CIENTO UN". La tabla anterior decía CIEN y producía
+// "OCHO MIL CIEN CINCUENTA PESOS" para $8,150.00.
+const _NW_CENTENAS = ['', 'CIENTO', 'DOSCIENTOS', 'TRESCIENTOS', 'CUATROCIENTOS', 'QUINIENTOS',
+  'SEISCIENTOS', 'SETECIENTOS', 'OCHOCIENTOS', 'NOVECIENTOS'];
+
+/** 1..999 */
+function _nwCentenas(n) {
+  if (n === 100) return 'CIEN';
+  const partes = [];
+  const c = Math.floor(n / 100);
+  const r = n % 100;
+  if (c) partes.push(_NW_CENTENAS[c]);
+  if (r <= 29) {
+    if (r) partes.push(_NW_UNIDADES[r]);
+  } else {
+    const d = Math.floor(r / 10);
+    const u = r % 10;
+    partes.push(u ? `${_NW_DECENAS[d]} Y ${_NW_UNIDADES[u]}` : _NW_DECENAS[d]);
+  }
+  return partes.join(' ');
+}
+
+/** 1..999 999 */
+function _nwMiles(n) {
+  const miles = Math.floor(n / 1000);
+  const r     = n % 1000;
+  const partes = [];
+  if (miles === 1)     partes.push('MIL');                       // MIL, no "UN MIL"
+  else if (miles > 1)  partes.push(_nwCentenas(miles) + ' MIL');
+  if (r) partes.push(_nwCentenas(r));
+  return partes.join(' ');
+}
+
+/**
+ * Escala larga española (millón = 1e6, billón = 1e12). La versión anterior se
+ * rendía a partir del millón y devolvía `n.toLocaleString()`, de modo que una
+ * liquidación de $1,250,000.40 imprimía "1,250,000 PESOS 40/100 M.N.": la
+ * cantidad en letra era la cantidad en número, que anula la única razón por la
+ * que la letra está ahí.
+ */
+function _nwEscala(n) {
+  if (n >= 1e12) {
+    const b = Math.floor(n / 1e12);
+    const r = n % 1e12;
+    return (b === 1 ? 'UN BILLÓN' : `${_nwEscala(b)} BILLONES`) + (r ? ' ' + _nwEscala(r) : '');
+  }
+  if (n >= 1e6) {
+    const m = Math.floor(n / 1e6);
+    const r = n % 1e6;
+    return (m === 1 ? 'UN MILLÓN' : `${_nwMiles(m)} MILLONES`) + (r ? ' ' + _nwMiles(r) : '');
+  }
+  return _nwMiles(n);
 }
 
 function numToWords(num) {
-  const n = Math.floor(num);
-  if (n === 0) return 'CERO';
-  const u = ['','UN','DOS','TRES','CUATRO','CINCO','SEIS','SIETE','OCHO','NUEVE',
-             'DIEZ','ONCE','DOCE','TRECE','CATORCE','QUINCE','DIECISEIS','DIECISIETE','DIECIOCHO','DIECINUEVE'];
-  const d = ['','','VEINTE','TREINTA','CUARENTA','CINCUENTA','SESENTA','SETENTA','OCHENTA','NOVENTA'];
-  const c = ['','CIEN','DOSCIENTOS','TRESCIENTOS','CUATROCIENTOS','QUINIENTOS',
-             'SEISCIENTOS','SETECIENTOS','OCHOCIENTOS','NOVECIENTOS'];
-  function tw(n) {
-    if (n < 20) return u[n];
-    if (n < 100) return d[Math.floor(n/10)] + (n%10 ? ' Y ' + u[n%10] : '');
-    if (n === 100) return 'CIEN';
-    if (n < 1000) return c[Math.floor(n/100)] + (n%100 ? ' ' + tw(n%100) : '');
-    if (n < 1000000) {
-      const th = Math.floor(n/1000);
-      return (th === 1 ? 'MIL' : tw(th) + ' MIL') + (n%1000 ? ' ' + tw(n%1000) : '');
-    }
-    return n.toLocaleString();
-  }
-  return tw(n);
+  const n = Math.floor(Math.abs(Number(num) || 0));
+  if (!isFinite(n) || n === 0) return 'CERO';
+  return _nwEscala(n).replace(/\s+/g, ' ').trim();
 }

@@ -172,7 +172,12 @@ async function _generarKitDefensa() {
     if (sel('contrato')) {
       paso('Generando el contrato…');
       try {
-        zip.file('01-contrato/contrato-de-trabajo.pdf', generateContratoPDF(empresa, t, sucursal, { asBlob: true }));
+        // El mismo generador que usa el tab Contratos. Antes se empaquetaba
+        // aquí una versión legada más pobre, de modo que el expediente de
+        // defensa archivaba un contrato distinto del que se le entregó al
+        // trabajador — la peor de las contradicciones posibles en un juicio.
+        const blobContrato = await generateContrato(t.id, t.tipo_contrato, { asBlob: true });
+        zip.file('01-contrato/contrato-de-trabajo.pdf', blobContrato);
         indice.push(['Contrato de trabajo', '01-contrato/', '1 archivo']); hallado.contrato = 1;
       } catch(e) { errores.push('Contrato: ' + e.message); }
     }

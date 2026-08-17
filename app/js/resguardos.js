@@ -369,7 +369,7 @@ function generarConstanciaDevolucionPDF(empresa, trab, resguardos) {
 
   const noDevueltos = resguardos.filter(r => !r.estado_devolucion || r.estado_devolucion !== 'completo');
   if (noDevueltos.length) {
-    doc.setFont('Roboto','italic'); doc.setFontSize(9); doc.setTextColor(80,80,80);
+    doc.setFont('Roboto','normal'); doc.setFontSize(9); doc.setTextColor(80,80,80);
     const nota = `Los artículos no devueltos o dañados quedan documentados para su seguimiento; no se aplica descuento automático en el finiquito por este concepto (la retención unilateral requiere responsabilidad comprobada y consentimiento, Art. 110 fracc. I LFT).`;
     const l = doc.splitTextToSize(nota, tw);
     doc.text(l, ml, y); y += l.length * 5 + 6;

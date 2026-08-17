@@ -440,8 +440,12 @@ async function _repGenConstancia() {
     doc.text(emp.nombre || 'Empresa', 14, 12);
     doc.setFontSize(9); doc.setFont(undefined,'normal');
     doc.text(`RFC: ${emp.rfc||''}`, 14, 19);
-    doc.text('CONSTANCIA DE PERCEPCIONES Y RETENCIONES', 210/2, 12, {align:'center'});
-    doc.text(`Año fiscal: ${anio}`, 210/2, 19, {align:'center'});
+    // "Constancia de percepciones y retenciones" a secas se confunde con la
+    // constancia fiscal que se emite a partir de los CFDI de nómina timbrados.
+    // Ésta se arma con los recibos internos del sistema, así que el título dice
+    // qué es: un resumen informativo.
+    doc.text('RESUMEN ANUAL DE PERCEPCIONES Y RETENCIONES', 210/2, 12, {align:'center'});
+    doc.text(`Ejercicio ${anio} — documento informativo`, 210/2, 19, {align:'center'});
 
     doc.setTextColor(0,0,0);
     doc.setFontSize(10); doc.setFont(undefined,'bold');
@@ -472,12 +476,34 @@ async function _repGenConstancia() {
       foot: [],
     });
 
+    // La marca del proveedor no va en el cuerpo de un documento que se entrega
+    // al trabajador: va en el pie, como en el resto de los documentos
+    // (_footerFolio). En su lugar, la nota dice de dónde salen las cifras y qué
+    // documento es el que tiene efectos fiscales.
     const finalY = doc.lastAutoTable?.finalY || 180;
     doc.setFontSize(8); doc.setTextColor(120,120,120);
-    doc.text('Esta constancia fue generada por Capital Humano MX.', 14, finalY + 14);
-    doc.text(`Fecha de emisión: ${new Date().toLocaleDateString('es-MX')}`, 14, finalY + 20);
+    const nota = doc.splitTextToSize(
+      'Resumen elaborado con los recibos de nómina registrados en el sistema. Es un documento ' +
+      'informativo y no sustituye a los CFDI de nómina timbrados, que son los que tienen ' +
+      'efectos fiscales y pueden consultarse en el portal del Servicio de Administración ' +
+      'Tributaria.', 182);
+    doc.text(nota, 14, finalY + 14);
+    doc.text(`Fecha de emisión: ${new Date().toLocaleDateString('es-MX')}`, 14, finalY + 14 + nota.length * 4.2 + 4);
 
-    doc.save(`Constancia_${trab?.nombre||'trab'}_${anio}.pdf`);
+    // Pie propio y no _footerFolio(): aquél estampa además una rúbrica marginal
+    // de PATRÓN y TRABAJADOR en cada página que no es la última, y este resumen
+    // no es un documento que se firme.
+    const folioRap = `RAP-${anio}-${Date.now().toString().slice(-6)}`;
+    const totalPag = doc.getNumberOfPages();
+    for (let i = 1; i <= totalPag; i++) {
+      doc.setPage(i);
+      doc.setDrawColor(220,220,220); doc.setLineWidth(0.2);
+      doc.line(14, 285, 196, 285);
+      doc.setFontSize(6.5); doc.setFont('Roboto','normal'); doc.setTextColor(160,160,160);
+      doc.text(`Folio ${folioRap}  |  Página ${i} de ${totalPag}  |  ${emp.nombre || ''}`,
+        105, 289, { align:'center' });
+    }
+    doc.save(`resumen-anual-percepciones-${(trab?.nombre||'trabajador').replace(/\s+/g,'-').toLowerCase()}-${anio}.pdf`);
   } catch(e) { alert('Error al generar constancia: ' + e.message); }
 }
 

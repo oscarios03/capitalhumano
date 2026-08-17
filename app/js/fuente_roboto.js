@@ -37,3 +37,15 @@ function _registrarFuenteRoboto(doc) {
   doc.addFont('Roboto-Bold.ttf', 'Roboto', 'bold');
   doc.setFont('Roboto', 'normal');
 }
+
+// NO hay variante 'italic'. Sólo se embeben Regular y Bold, así que
+// setFont('Roboto','italic') pide un estilo que no está registrado y jsPDF
+// resuelve por su cuenta — con otra tipografía o con un error, según la
+// versión. Varios documentos lo llamaban para las notas al pie (nota fiscal
+// del ISR, aviso de gratificación, recuadro de la carta de renuncia), que son
+// justo los párrafos donde un cambio de fuente a media hoja se nota.
+//
+// Esas notas ya se distinguen por tamaño y color, así que se pasaron a
+// 'normal'. Si alguna vez hace falta cursiva de verdad, hay que embeber
+// Roboto-Italic aquí y registrarla como ('Roboto', 'italic'); mientras no
+// exista, no usar ese estilo.

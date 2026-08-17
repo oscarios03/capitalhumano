@@ -1409,13 +1409,29 @@ async function handleGuardarTrabajador(id = '') {
       // alcanzado para poder avisar exactamente qué quedó a medias.
       let paso = 'crear trabajador';
       let trab;
+      let avisoContrato = '';
       try {
         trab = await db.createTrabajador(datos, CTX.empresa.id);
         paso = 'crear contrato';
         await db.createContrato({ trabajador_id: trab.id, tipo: datos.tipo_contrato }, CTX.empresa.id);
-        paso = 'generar PDF del contrato';
-        const sucursal = datos.sucursal_id ? await db.getSucursal(datos.sucursal_id) : null;
-        generateContratoPDF(CTX.empresa, trab, sucursal);
+        // El mismo generador del tab Contratos, con el clausulado completo.
+        // Antes se emitía aquí una versión legada distinta, así que el
+        // contrato que se descargaba al dar de alta no era el mismo que el
+        // que producía el tab Contratos para ese trabajador.
+        //
+        // Va en su propio try: el contrato valida ciudad y jornada y se niega
+        // a imprimir datos que nadie capturó (Art. 25 fracc. IV y V LFT). Eso
+        // no debe abortar el alta — el movimiento IMSS es una obligación con
+        // plazo, el PDF se puede volver a generar cuando se completen los
+        // datos.
+        try {
+          // No hace falta cargar la sucursal aquí: generateContrato relee al
+          // trabajador con `sucursales(*)` y resuelve él mismo la ubicación.
+          await generateContrato(trab.id, datos.tipo_contrato);
+        } catch (ePdf) {
+          console.warn('No se pudo generar el PDF del contrato:', ePdf);
+          avisoContrato = ` El trabajador quedó dado de alta, pero el PDF del contrato no se generó: ${ePdf.message || ePdf} Genéralo desde Contratos cuando completes esos datos.`;
+        }
         // Migración 19: alta de trabajador → movimiento IMSS 'alta' pendiente.
         if (typeof registrarMovimientoIMSS === 'function') {
           paso = 'registrar SBC inicial';
@@ -1436,6 +1452,11 @@ async function handleGuardarTrabajador(id = '') {
       }
       closeModal();
       navigate('empleados');
+      // 12 s: el aviso explica qué dato falta capturar y dónde regenerar el
+      // contrato, y los 4 s por defecto no alcanzan para leerlo.
+      if (avisoContrato && typeof showToast === 'function') {
+        showToast(avisoContrato.trim(), 'warn', 12000);
+      }
     }
   } catch(e) {
     err.textContent = friendlyError(e);
@@ -1797,8 +1818,12 @@ function switchTab(btn, tabId) {
 }
 
 async function reGenerarContrato(trabId) {
-  const trab = await db.getTrabajador(trabId);
-  await generateContrato(trabId, trab.tipo_contrato || 'indeterminado');
+  try {
+    const trab = await db.getTrabajador(trabId);
+    await generateContrato(trabId, trab.tipo_contrato || 'indeterminado');
+  } catch(e) {
+    alert('No se pudo generar el contrato: ' + (e.message || e));
+  }
 }
 
 async function renovarAPlanta(trabId) {

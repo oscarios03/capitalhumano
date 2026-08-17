@@ -1073,7 +1073,11 @@ function showResumenBaja(trab, result, tipo, empresa, trabajadorPdf, sucursal = 
 
   const docs = esRenunciaDocumentada
     ? [
-        { icon:'', titulo:'Carta de Renuncia', desc:'Renuncia voluntaria e irrevocable (Art. 51 LFT)', fn: () => generateCartaRenuncia(empresa, trabajadorPdf, sucursal) },
+        // Sin "(Art. 51 LFT)": ese artículo es la rescisión CON causa
+        // imputable al patrón, no la renuncia. El PDF dejó de citarlo justo
+        // para no sugerir que la empresa dio motivo (ver generateCartaRenuncia
+        // en pdfs.js); la etiqueta lo estaba volviendo a poner a la vista.
+        { icon:'', titulo:'Carta de Renuncia', desc:'Escrito unilateral del trabajador; lugar, fecha y motivo se llenan a mano', fn: () => generateCartaRenuncia(empresa, trabajadorPdf, sucursal) },
         { icon:'', titulo:'Recibo de finiquito y gratificación', desc:'Prestaciones de ley y gratificación por acuerdo, en bloques separados', fn: () => generateRecibo(empresa, trabajadorPdf, result, sucursal) },
       ]
     : (docsConfig[tipo] || []);
