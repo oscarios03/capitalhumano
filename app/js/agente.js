@@ -394,7 +394,7 @@ function generarPDFDesdeAgente(documento) {
   doc.line(c1, y+20, c1+colW, y+20);  doc.line(c2, y+20, c2+colW, y+20);
   doc.line(c1, y+50, c1+colW, y+50);  doc.line(c2, y+50, c2+colW, y+50);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE', c1+colW/2, y+25, {align:'center'});
+  doc.text('EL PATRÓN / REPRESENTANTE', c1+colW/2, y+25, {align:'center'});
   doc.text('EL TRABAJADOR',             c2+colW/2, y+25, {align:'center'});
   doc.text('TESTIGO 1',                 c1+colW/2, y+55, {align:'center'});
   doc.text('TESTIGO 2',                 c2+colW/2, y+55, {align:'center'});
@@ -408,7 +408,7 @@ function generarPDFDesdeAgente(documento) {
   // ── Notas del agente ────────────────────────────────────────────────────
   if (documento.notas_agente) {
     checkY(20);
-    doc.setFont('Roboto','italic'); doc.setFontSize(7.5); doc.setTextColor(140,140,140);
+    doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(140,140,140);
     const nl = doc.splitTextToSize('Notas del agente IA: ' + documento.notas_agente, tw);
     doc.text(nl, ml, y); y += nl.length * 4.5;
   }

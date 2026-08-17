@@ -27,19 +27,19 @@ const CLAUSULAS = {
 
   // ── Instrumentos y herramientas de trabajo ──────────────────────────────
   herramientas:
-    `EL PATRON proporcionará a EL TRABAJADOR los equipos, herramientas e instrumentos necesarios para el desempeño de sus funciones, los cuales son de propiedad exclusiva de EL PATRON. EL TRABAJADOR se obliga a darles uso exclusivamente laboral y a devolverlos en buen estado al término de la relación, respondiendo por daños causados por dolo, negligencia o descuido.`,
+    `EL PATRÓN proporcionará a EL TRABAJADOR los equipos, herramientas e instrumentos necesarios para el desempeño de sus funciones, los cuales son de propiedad exclusiva de EL PATRÓN. EL TRABAJADOR se obliga a darles uso exclusivamente laboral y a devolverlos en buen estado al término de la relación, respondiendo por daños causados por dolo, negligencia o descuido.`,
 
   // ── Capacitación y adiestramiento (arts. 153-A a 153-X LFT) ─────────────
   capacitacion:
-    `EL TRABAJADOR participará en los programas de capacitación y adiestramiento que EL PATRON determine, conforme a los artículos 153-A al 153-X de la Ley Federal del Trabajo, con la finalidad de actualizar y perfeccionar sus conocimientos. La capacitación recibida no genera derecho adicional de permanencia en la empresa.`,
+    `EL TRABAJADOR participará en los programas de capacitación y adiestramiento que EL PATRÓN determine, conforme a los artículos 153-A al 153-X de la Ley Federal del Trabajo, con la finalidad de actualizar y perfeccionar sus conocimientos. La capacitación recibida no genera derecho adicional de permanencia en la empresa.`,
 
   // ── Obligaciones del trabajador (art. 134 LFT) ───────────────────────────
   obligacionesTrabajador:
-    `EL TRABAJADOR se obliga a: I) Ejecutar el trabajo con la intensidad y cuidado apropiados; II) Observar las medidas de higiene y seguridad; III) Guardar escrupulosamente los secretos técnicos y comerciales; IV) Observar buenas costumbres; V) Prestar auxilio en casos de siniestro; VI) Comunicar al PATRON las deficiencias que advierta; VII) Someterse a los reconocimientos médicos en los términos que establezca EL PATRON.`,
+    `EL TRABAJADOR se obliga a: I) Ejecutar el trabajo con la intensidad y cuidado apropiados; II) Observar las medidas de higiene y seguridad; III) Guardar escrupulosamente los secretos técnicos y comerciales; IV) Observar buenas costumbres; V) Prestar auxilio en casos de siniestro; VI) Comunicar al PATRÓN las deficiencias que advierta; VII) Someterse a los reconocimientos médicos en los términos que establezca EL PATRÓN.`,
 
   // ── Deducciones de ley (art. 110 LFT) ────────────────────────────────────
   deducciones:
-    `EL PATRON queda autorizado para realizar las deducciones al salario conforme al artículo 110 de la Ley Federal del Trabajo: I) Deudas por anticipos o artículos del PATRON; II) Cuotas IMSS e INFONAVIT; III) Pagos de créditos del INFONAVIT o del FOVISSSTE; IV) Descuentos autorizados por convenio escrito.`,
+    `EL PATRÓN queda autorizado para realizar las deducciones al salario conforme al artículo 110 de la Ley Federal del Trabajo: I) Deudas por anticipos o artículos del PATRÓN; II) Cuotas IMSS e INFONAVIT; III) Pagos de créditos del INFONAVIT o del FOVISSSTE; IV) Descuentos autorizados por convenio escrito.`,
 
   // ── Confidencialidad y secretos industriales ─────────────────────────────
   // Verificado en la Fase 2/3: el deber de guardar los secretos técnicos y
@@ -56,8 +56,8 @@ const CLAUSULAS = {
 
   // ── Propiedad intelectual e invenciones (art. 163 LFT) ───────────────────
   propiedadIntelectual: [
-    `Las obras y desarrollos que EL TRABAJADOR realice por encargo de EL PATRON, en el ejercicio de las funciones descritas en este contrato y con recursos de la empresa, se consideran obra por encargo y corresponden a EL PATRON en términos del artículo 83 de la Ley Federal del Derecho de Autor, quedando a salvo los derechos morales de EL TRABAJADOR, que son inalienables e irrenunciables.`,
-    `Tratándose de invenciones, se estará a lo dispuesto por el artículo 163 de la Ley Federal del Trabajo: EL TRABAJADOR tendrá derecho a que su nombre figure como autor de la invención; cuando se dedique a trabajos de investigación o de perfeccionamiento de los procedimientos utilizados en la empresa por cuenta de ésta, la propiedad de la invención y el derecho a explotar la patente corresponderán a EL PATRON, e independientemente del salario percibido EL TRABAJADOR tendrá derecho a una compensación complementaria cuando la importancia de la invención y los beneficios que reporte a EL PATRON no guarden proporción con dicho salario. En cualquier otro caso la propiedad de la invención corresponderá a quien la realizó.`,
+    `Las obras y desarrollos que EL TRABAJADOR realice por encargo de EL PATRÓN, en el ejercicio de las funciones descritas en este contrato y con recursos de la empresa, se consideran obra por encargo y corresponden a EL PATRÓN en términos del artículo 83 de la Ley Federal del Derecho de Autor, quedando a salvo los derechos morales de EL TRABAJADOR, que son inalienables e irrenunciables.`,
+    `Tratándose de invenciones, se estará a lo dispuesto por el artículo 163 de la Ley Federal del Trabajo: EL TRABAJADOR tendrá derecho a que su nombre figure como autor de la invención; cuando se dedique a trabajos de investigación o de perfeccionamiento de los procedimientos utilizados en la empresa por cuenta de ésta, la propiedad de la invención y el derecho a explotar la patente corresponderán a EL PATRÓN, e independientemente del salario percibido EL TRABAJADOR tendrá derecho a una compensación complementaria cuando la importancia de la invención y los beneficios que reporte a EL PATRÓN no guarden proporción con dicho salario. En cualquier otro caso la propiedad de la invención corresponderá a quien la realizó.`,
     `Las partes podrán celebrar un convenio anexo de propiedad intelectual para detallar el alcance de lo previsto en esta cláusula respecto de proyectos específicos, sin que dicho convenio pueda reducir los derechos que la ley reconoce a EL TRABAJADOR.`,
   ],
 
@@ -65,7 +65,7 @@ const CLAUSULAS = {
   // El art. 110 LFT es limitativo: no autoriza descontar por falta de
   // preaviso. Se conserva como buena práctica, sin consecuencia económica.
   rescisionAviso:
-    `Son causas de rescisión sin responsabilidad para EL PATRON las del artículo 47 de la Ley Federal del Trabajo; y sin responsabilidad para EL TRABAJADOR las del artículo 51 de la misma Ley. En caso de separación voluntaria, se solicita a EL TRABAJADOR dar aviso con quince días naturales de anticipación, a efecto de permitir la debida entrega-recepción de sus funciones.`,
+    `Son causas de rescisión sin responsabilidad para EL PATRÓN las del artículo 47 de la Ley Federal del Trabajo; y sin responsabilidad para EL TRABAJADOR las del artículo 51 de la misma Ley. En caso de separación voluntaria, se solicita a EL TRABAJADOR dar aviso con quince días naturales de anticipación, a efecto de permitir la debida entrega-recepción de sus funciones.`,
 
   // ── Beneficiarios (art. 25 fracc. X LFT) ─────────────────────────────────
   beneficiariosIntro:
@@ -74,7 +74,7 @@ const CLAUSULAS = {
   // somete el pago a un procedimiento especial ante el Tribunal, y sólo el
   // pago hecho en cumplimiento de esa resolución libera al patrón (fr. VII).
   beneficiariosAdvertencia:
-    `Esta designación no faculta a EL PATRON para cubrir directamente las prestaciones e indemnizaciones pendientes al fallecimiento de EL TRABAJADOR. Conforme a los artículos 115 y 503 de la Ley Federal del Trabajo, los beneficiarios deberán acudir ante el Tribunal competente, que determinará mediante el procedimiento especial correspondiente quiénes tienen derecho a percibirlas; sólo el pago hecho en cumplimiento de dicha resolución libera a EL PATRON de responsabilidad.`,
+    `Esta designación no faculta a EL PATRÓN para cubrir directamente las prestaciones e indemnizaciones pendientes al fallecimiento de EL TRABAJADOR. Conforme a los artículos 115 y 503 de la Ley Federal del Trabajo, los beneficiarios deberán acudir ante el Tribunal competente, que determinará mediante el procedimiento especial correspondiente quiénes tienen derecho a percibirlas; sólo el pago hecho en cumplimiento de dicha resolución libera a EL PATRÓN de responsabilidad.`,
 
   // ── Reconocimiento de antigüedad (art. 158 LFT) ──────────────────────────
   antiguedad:
@@ -99,7 +99,7 @@ const CLAUSULAS = {
   // con aviso previo y gastos de traslado a cargo del patrón; fuera de esa
   // zona requiere el consentimiento expreso del trabajador.
   lugarTrabajo:
-    `EL TRABAJADOR prestará sus servicios en [DOMICILIO]. Si por necesidades del servicio EL PATRON requiere reubicarlo a otro centro de trabajo dentro del mismo municipio o zona metropolitana, se lo notificará con al menos tres días naturales de anticipación y cubrirá los gastos de traslado que se originen; el cambio no implicará modificación del salario ni de las demás condiciones de trabajo (Art. 25 fracción IV LFT). Cualquier reubicación fuera de dicha zona requerirá el consentimiento expreso de EL TRABAJADOR.`,
+    `EL TRABAJADOR prestará sus servicios en [DOMICILIO]. Si por necesidades del servicio EL PATRÓN requiere reubicarlo a otro centro de trabajo dentro del mismo municipio o zona metropolitana, se lo notificará con al menos tres días naturales de anticipación y cubrirá los gastos de traslado que se originen; el cambio no implicará modificación del salario ni de las demás condiciones de trabajo (Art. 25 fracción IV LFT). Cualquier reubicación fuera de dicha zona requerirá el consentimiento expreso de EL TRABAJADOR.`,
 
   // ── Suspensión entre temporadas (contrato por temporada) ─────────────────
   // Verificado: el Art. 42 Bis LFT NO regula el trabajo por temporada (es la
@@ -107,7 +107,7 @@ const CLAUSULAS = {
   // SUSPENSIÓN (art. 42 fr. VIII, duración fijada por el art. 43 fr. V), no
   // rescisión automática a los 15 días como asumía una versión anterior.
   temporadaSuspension:
-    `SUSPENSIÓN Y CONVOCATORIA: EL PATRON convocará a EL TRABAJADOR con mínimo 30 días de anticipación al inicio de cada temporada. La inasistencia de EL TRABAJADOR al reinicio de labores no rescinde la relación de pleno derecho: se rige por las reglas ordinarias de rescisión (más de tres faltas de asistencia en un período de treinta días configuran la causal del artículo 47 fracción X de la Ley Federal del Trabajo), requiere su propio aviso de rescisión, y está sujeta al plazo de prescripción de un mes del artículo 517 fracción I de la misma Ley, contado desde que EL PATRON tuvo conocimiento de la falta.`,
+    `SUSPENSIÓN Y CONVOCATORIA: EL PATRÓN convocará a EL TRABAJADOR con mínimo 30 días de anticipación al inicio de cada temporada. La inasistencia de EL TRABAJADOR al reinicio de labores no rescinde la relación de pleno derecho: se rige por las reglas ordinarias de rescisión (más de tres faltas de asistencia en un período de treinta días configuran la causal del artículo 47 fracción X de la Ley Federal del Trabajo), requiere su propio aviso de rescisión, y está sujeta al plazo de prescripción de un mes del artículo 517 fracción I de la misma Ley, contado desde que EL PATRÓN tuvo conocimiento de la falta.`,
 
   // ── SDI del comisionista (contrato por comisión) ──────────────────────────
   // El "promedio de los últimos 30 días" no es la regla del salario

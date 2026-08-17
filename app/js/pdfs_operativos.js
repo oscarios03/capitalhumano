@@ -107,31 +107,31 @@ function generateAutorizacionHorasExtra(empresa, trab, datos = {}, sucursal = nu
 
   _p(state, `Total de horas autorizadas en el periodo: ${totalHoras}.`, { bold: true });
 
-  _hSeccion(state, 'COMO SE PAGA');
-  _p(state, `El tiempo extraordinario se abona con un CIEN POR CIENTO MAS de lo fijado para las horas ordinarias (artículo 66 de la Ley Federal del Trabajo). La prolongación que supere el límite de ese artículo no puede ser mayor de cuatro horas a la semana y obliga a pagar un DOSCIENTOS POR CIENTO MAS del salario de las horas ordinarias (artículo 68, segundo párrafo).`);
+  _hSeccion(state, 'CÓMO SE PAGA');
+  _p(state, `El tiempo extraordinario se abona con un CIEN POR CIENTO MÁS de lo fijado para las horas ordinarias (artículo 66 de la Ley Federal del Trabajo). La prolongación que supere el límite de ese artículo no puede ser mayor de cuatro horas a la semana y obliga a pagar un DOSCIENTOS POR CIENTO MÁS del salario de las horas ordinarias (artículo 68, segundo párrafo).`);
   _p(state, `Para ${anio}, el límite semanal del artículo 66 es de ${topeSemanal} HORAS, conforme al Transitorio Cuarto del decreto de reducción de la jornada laboral publicado el 1 de mayo de 2026. Ese tiempo puede distribuirse en hasta cuatro horas diarias, en un máximo de cuatro días por semana.`);
   _p(state, `La suma de la jornada ordinaria y la extraordinaria no puede exceder de doce horas diarias en ningún caso (artículo 68, último párrafo).`);
 
   if (totalHoras > topeSemanal) {
     _recuadro(state,
-      `Las horas autorizadas suman ${totalHoras}, por encima del límite semanal de ${topeSemanal} horas vigente en ${anio}. Si corresponden a una misma semana, el excedente se paga con un doscientos por ciento mas (triple) conforme al artículo 68, y no puede pasar de cuatro horas adicionales. Verifica la distribución antes de recabar la firma.`,
+      `Las horas autorizadas suman ${totalHoras}, por encima del límite semanal de ${topeSemanal} horas vigente en ${anio}. Si corresponden a una misma semana, el excedente se paga con un doscientos por ciento más (triple) conforme al artículo 68, y no puede pasar de cuatro horas adicionales. Verifica la distribución antes de recabar la firma.`,
       'warn');
   }
   if (excedeCuatroDiarias.length) {
     _recuadro(state,
-      `Hay ${excedeCuatroDiarias.length} día(s) con mas de cuatro horas extra. El artículo 66 permite distribuir el tiempo extraordinario en hasta CUATRO HORAS DIARIAS y en un máximo de cuatro días por semana.`,
+      `Hay ${excedeCuatroDiarias.length} día(s) con más de cuatro horas extra. El artículo 66 permite distribuir el tiempo extraordinario en hasta CUATRO HORAS DIARIAS y en un máximo de cuatro días por semana.`,
       'warn');
   }
 
   _hSeccion(state, 'ALCANCE DE ESTA AUTORIZACIÓN');
-  _p(state, `Solo el tiempo extraordinario expresamente autorizado en este documento se considera autorizado. LA PERSONA TRABAJADORA no esta obligada a prestar servicios por un tiempo mayor del permitido en el Capítulo II del Titulo Tercero de la Ley (artículo 68, primer párrafo), y su negativa a laborar tiempo extra no autorizado no constituye falta ni causa de sanción alguna.`);
-  _p(state, `Permanecer en las instalaciones fuera de la jornada sin autorización escrita no genera tiempo extraordinario. Si por necesidades del servicio se requiere prolongar la jornada mas alla de lo aquí autorizado, deberá emitirse una nueva autorización previa.`);
+  _p(state, `Solo el tiempo extraordinario expresamente autorizado en este documento se considera autorizado. LA PERSONA TRABAJADORA no está obligada a prestar servicios por un tiempo mayor del permitido en el Capítulo II del Título Tercero de la Ley (artículo 68, primer párrafo), y su negativa a laborar tiempo extra no autorizado no constituye falta ni causa de sanción alguna.`);
+  _p(state, `Permanecer en las instalaciones fuera de la jornada sin autorización escrita no genera tiempo extraordinario. Si por necesidades del servicio se requiere prolongar la jornada más allá de lo aquí autorizado, deberá emitirse una nueva autorización previa.`);
 
   _gap(state, 8);
   const { ml, tw } = state;
   const colW = tw / 2 - 8;
   const y0 = state.y;
-  const y1 = _firmaConIdentificacion(state, 'AUTORIZA — POR EL PATRON',
+  const y1 = _firmaConIdentificacion(state, 'AUTORIZA — POR EL PATRÓN',
     d.autoriza || u.representante, d.autoriza_ine, null, ml, colW);
   state.y = y0;
   const y2 = _firmaConIdentificacion(state, 'DE CONFORMIDAD — LA PERSONA TRABAJADORA',
@@ -157,7 +157,7 @@ function generateSolicitudPermiso(empresa, trab, datos = {}, sucursal = null, op
     throw new Error('Indica la fecha de inicio del permiso: sin ella el documento no acredita qué día se autorizó.');
   }
   const TIPOS = {
-    goce:      { etiqueta: 'CON goce de sueldo',  nota: 'El tiempo se paga integramente.' },
+    goce:      { etiqueta: 'CON goce de sueldo',  nota: 'El tiempo se paga íntegramente.' },
     sin_goce:  { etiqueta: 'SIN goce de sueldo',  nota: 'El tiempo no se paga; la ausencia queda justificada y no computa como falta.' },
     a_cuenta:  { etiqueta: 'A cuenta de vacaciones', nota: 'Los días se descuentan del periodo vacacional en curso.' },
   };
@@ -176,16 +176,16 @@ function generateSolicitudPermiso(empresa, trab, datos = {}, sucursal = null, op
     ['Del',       formatDateShort(d.fecha_inicio)],
     ['Al',        d.fecha_fin ? formatDateShort(d.fecha_fin) : formatDateShort(d.fecha_inicio)],
     ['Horario',   d.hora_inicio || d.hora_fin ? `${d.hora_inicio || ''} – ${d.hora_fin || ''}` : 'Jornada completa'],
-    ['Dias',      d.dias != null ? String(d.dias) : ''],
+    ['Días',      d.dias != null ? String(d.dias) : ''],
     ['Modalidad', tipo.etiqueta],
     ['Motivo',    d.motivo || _OP_LINEA],
   ]);
 
   _p(state, tipo.nota);
 
-  _hSeccion(state, 'RESOLUCION');
+  _hSeccion(state, 'RESOLUCIÓN');
   _p(state, `${d.autorizado === false ? 'NO SE AUTORIZA' : 'SE AUTORIZA'} el permiso en los términos solicitados${d.observaciones ? `, con la siguiente observación: ${d.observaciones}` : ''}.`, { bold: true });
-  _p(state, `Este documento acredita la autorización. La ausencia amparada por el no constituye falta injustificada para ningún efecto, en particular para el computo de las faltas del artículo 47 fracción X de la Ley Federal del Trabajo. Fuera de las fechas y el horario aquí autorizados, la ausencia se rige por las reglas ordinarias.`);
+  _p(state, `Este documento acredita la autorización. La ausencia amparada por él no constituye falta injustificada para ningún efecto, en particular para el cómputo de las faltas del artículo 47 fracción X de la Ley Federal del Trabajo. Fuera de las fechas y el horario aquí autorizados, la ausencia se rige por las reglas ordinarias.`);
 
   _gap(state, 8);
   const { ml, tw } = state;
@@ -249,37 +249,37 @@ function generateConvenioModificacionCondiciones(empresa, trab, datos = {}, sucu
   );
   _ciudadFecha(state, u.ciudad || '', fecha);
 
-  _p(state, `Convenio que celebran, por una parte ${u.nombre}${u.rfc ? `, R.F.C. ${u.rfc}` : ''}, representada por ${d.representante || u.representante || _OP_LINEA}, en adelante EL PATRON, y por la otra ${trab.nombre}${trab.curp ? `, CURP ${trab.curp}` : ''}, en adelante LA PERSONA TRABAJADORA, al tenor de las siguientes cláusulas.`);
+  _p(state, `Convenio que celebran, por una parte ${u.nombre}${u.rfc ? `, R.F.C. ${u.rfc}` : ''}, representada por ${d.representante || u.representante || _OP_LINEA}, en adelante EL PATRÓN, y por la otra ${trab.nombre}${trab.curp ? `, CURP ${trab.curp}` : ''}, en adelante LA PERSONA TRABAJADORA, al tenor de las siguientes cláusulas.`);
 
   _hOrdinal(state, 'PRIMERA', 'Antecedente y causa');
   _p(state, `Las partes tienen celebrado un contrato individual de trabajo con fecha de ingreso ${trab.fecha_ingreso ? formatDateLong(trab.fecha_ingreso) : _OP_LINEA}. Por ${d.motivo}, acuerdan modificar las condiciones que se precisan en la cláusula siguiente.`);
 
   _hOrdinal(state, 'SEGUNDA', 'Condiciones que se modifican');
   _table(state,
-    [['Condicion', 'Como estaba', 'Como queda']],
+    [['Condición', 'Cómo estaba', 'Cómo queda']],
     cambios.map(c => [c.concepto, c.antes || '—', c.despues || '—']));
   _p(state, `Las modificaciones surten efectos a partir del ${formatDateLong(d.fecha_efectos || fecha)}.`);
 
   _hOrdinal(state, 'TERCERA', 'Lo que no cambia');
-  _p(state, `Todas las demas condiciones del contrato individual permanecen sin modificación, en particular la ANTIGUEDAD, que se computa desde la fecha de ingreso original y no se interrumpe por este convenio.`, { bold: true });
+  _p(state, `Todas las demás condiciones del contrato individual permanecen sin modificación, en particular la ANTIGÜEDAD, que se computa desde la fecha de ingreso original y no se interrumpe por este convenio.`, { bold: true });
   _p(state, `${d.no_cambia || 'Se conservan sin cambio el salario, las prestaciones, la jornada y el puesto en todo aquello que no se haya modificado expresamente en la cláusula SEGUNDA.'}`);
 
   _hOrdinal(state, 'CUARTA', 'Límites del convenio');
   _p(state, `Las condiciones pactadas en ningún caso pueden ser inferiores a las fijadas en la Ley Federal del Trabajo (artículo 56). Es nula, y no produce efecto legal alguno, cualquier estipulación que implique renuncia de LA PERSONA TRABAJADORA a los derechos consignados en las normas de trabajo, aunque conste en este convenio (artículo 5o. fracción XIII).`);
-  _p(state, `Este convenio no comprende ni afecta salarios devengados, indemnizaciones ni prestaciones ya generadas, cuya renuncia seria igualmente nula (artículo 33, primer párrafo).`);
+  _p(state, `Este convenio no comprende ni afecta salarios devengados, indemnizaciones ni prestaciones ya generadas, cuya renuncia sería igualmente nula (artículo 33, primer párrafo).`);
 
   _hOrdinal(state, 'QUINTA', 'Voluntariedad');
-  _p(state, `LA PERSONA TRABAJADORA manifiesta que suscribe este convenio de manera libre, que se le explico su contenido y alcance, que tuvo oportunidad de consultarlo, y que no medio violencia, intimidación ni condicionamiento alguno de su permanencia en el empleo.`);
+  _p(state, `LA PERSONA TRABAJADORA manifiesta que suscribe este convenio de manera libre, que se le explicó su contenido y alcance, que tuvo oportunidad de consultarlo, y que no medió violencia, intimidación ni condicionamiento alguno de su permanencia en el empleo.`);
 
   _recuadro(state,
-    'Si el convenio implicara alguna renuncia de derechos, deberá hacerse por escrito con una relación circunstanciada de los hechos y RATIFICARSE ante el Centro de Conciliacion o el Tribunal, que solo lo aprobara si no contiene renuncia de derechos (artículo 33, segundo párrafo, de la Ley Federal del Trabajo).',
+    'Si el convenio implicara alguna renuncia de derechos, deberá hacerse por escrito con una relación circunstanciada de los hechos y RATIFICARSE ante el Centro de Conciliación o el Tribunal, que solo lo aprobará si no contiene renuncia de derechos (artículo 33, segundo párrafo, de la Ley Federal del Trabajo).',
     'info');
 
   _gap(state, 8);
   const { ml, tw } = state;
   const colW = tw / 2 - 8;
   const y0 = state.y;
-  const y1 = _firmaConIdentificacion(state, 'EL PATRON', d.representante || u.representante,
+  const y1 = _firmaConIdentificacion(state, 'EL PATRÓN', d.representante || u.representante,
     d.representante_ine, u.domicilio, ml, colW);
   state.y = y0;
   const y2 = _firmaConIdentificacion(state, 'LA PERSONA TRABAJADORA', trab.nombre,
@@ -302,27 +302,27 @@ function generateConvenioModificacionCondiciones(empresa, trab, datos = {}, sucu
 /** Causas del art. 42 con la duración que les fija el art. 43 y el retorno del 45. */
 const _CAUSAS_SUSPENSION = {
   I:    { texto: 'La enfermedad contagiosa de la persona trabajadora',
-          duracion: 'Desde la fecha en que EL PATRON tuvo conocimiento de la enfermedad hasta que termine el periodo fijado por el Instituto Mexicano del Seguro Social, o antes si desaparece la incapacidad, sin exceder el término que la Ley del Seguro Social fija para el tratamiento de enfermedades que no sean consecuencia de un riesgo de trabajo (artículo 43 fracción I).',
+          duracion: 'Desde la fecha en que EL PATRÓN tuvo conocimiento de la enfermedad hasta que termine el periodo fijado por el Instituto Mexicano del Seguro Social, o antes si desaparece la incapacidad, sin exceder el término que la Ley del Seguro Social fija para el tratamiento de enfermedades que no sean consecuencia de un riesgo de trabajo (artículo 43 fracción I).',
           retorno: 'Al día siguiente de que termine la causa (artículo 45 fracción I).' },
   II:   { texto: 'La incapacidad temporal ocasionada por un accidente o enfermedad que no constituya un riesgo de trabajo',
           duracion: 'Desde que se produjo la incapacidad hasta que termine el periodo fijado por el Instituto Mexicano del Seguro Social, o antes si desaparece (artículo 43 fracción I).',
           retorno: 'Al día siguiente de que termine la causa (artículo 45 fracción I).' },
   III:  { texto: 'La prisión preventiva seguida de sentencia absolutoria',
           duracion: 'Desde que se acredite la detención a disposición de la autoridad judicial o administrativa, hasta que cause ejecutoria la sentencia absolutoria (artículo 43 fracción II).',
-          retorno: 'Dentro de los quince días siguientes a la terminación de la causa (artículo 45 fracción II). Si obtiene libertad provisional, debe presentarse dentro de los quince días siguientes a su liberación, salvo que se le siga proceso por delitos intencionales contra EL PATRON o sus companeros de trabajo (artículo 43 fracción II).' },
+          retorno: 'Dentro de los quince días siguientes a la terminación de la causa (artículo 45 fracción II). Si obtiene libertad provisional, debe presentarse dentro de los quince días siguientes a su liberación, salvo que se le siga proceso por delitos intencionales contra EL PATRÓN o sus compañeros de trabajo (artículo 43 fracción II).' },
   IV:   { texto: 'El arresto de la persona trabajadora',
           duracion: 'Desde que se acredite la detención hasta que termine el arresto (artículo 43 fracción II).',
           retorno: 'Al día siguiente de que termine la causa (artículo 45 fracción I).' },
-  V:    { texto: 'El cumplimiento de los servicios y cargos del artículo 5o. constitucional y de las obligaciones del artículo 31 fracción III de la Constitucion',
-          duracion: 'Desde la fecha en que deban prestarse los servicios o desempenarse los cargos, hasta por un periodo de seis años (artículo 43 fracción III).',
+  V:    { texto: 'El cumplimiento de los servicios y cargos del artículo 5o. constitucional y de las obligaciones del artículo 31 fracción III de la Constitución',
+          duracion: 'Desde la fecha en que deban prestarse los servicios o desempeñarse los cargos, hasta por un periodo de seis años (artículo 43 fracción III).',
           retorno: 'Dentro de los quince días siguientes a la terminación de la causa (artículo 45 fracción II).' },
   VI:   { texto: 'La designación como representante ante organismos estatales',
-          duracion: 'Desde la fecha en que deban desempenarse los cargos, hasta por un periodo de seis años (artículo 43 fracción III).',
+          duracion: 'Desde la fecha en que deban desempeñarse los cargos, hasta por un periodo de seis años (artículo 43 fracción III).',
           retorno: 'Dentro de los quince días siguientes a la terminación de la causa (artículo 45 fracción II).' },
   VII:  { texto: 'La falta de los documentos que exijan las leyes y reglamentos, necesarios para la prestación del servicio, cuando sea imputable a la persona trabajadora',
-          duracion: 'Desde la fecha en que EL PATRON tuvo conocimiento del hecho, HASTA POR UN PERIODO DE DOS MESES (artículo 43 fracción IV).',
+          duracion: 'Desde la fecha en que EL PATRÓN tuvo conocimiento del hecho, HASTA POR UN PERIODO DE DOS MESES (artículo 43 fracción IV).',
           retorno: 'Al día siguiente de que termine la causa (artículo 45 fracción I).' },
-  VIII: { texto: 'La conclusión de la temporada, tratandose de personas contratadas bajo esa modalidad',
+  VIII: { texto: 'La conclusión de la temporada, tratándose de personas contratadas bajo esa modalidad',
           duracion: 'Desde la fecha de conclusión de la temporada hasta el inicio de la siguiente (artículo 43 fracción V).',
           retorno: 'Al inicio de la siguiente temporada.' },
   IX:   { texto: 'La licencia a que se refiere el artículo 140 Bis de la Ley del Seguro Social',
@@ -362,15 +362,15 @@ function generateAvisoSuspension(empresa, trab, datos = {}, sucursal = null, opt
   if (d.hechos) _p(state, `Hechos que la motivan: ${d.hechos}.`);
 
   _hSeccion(state, 'EFECTOS DE LA SUSPENSIÓN');
-  _p(state, `La suspensión recae sobre las obligaciones de prestar el servicio y de pagar el salario, SIN RESPONSABILIDAD para ninguna de las partes (artículo 42, primer párrafo). NO IMPLICA LA TERMINACIÓN DE LA RELACIÓN DE TRABAJO ni afecta la antiguedad acumulada.`, { bold: true });
+  _p(state, `La suspensión recae sobre las obligaciones de prestar el servicio y de pagar el salario, SIN RESPONSABILIDAD para ninguna de las partes (artículo 42, primer párrafo). NO IMPLICA LA TERMINACIÓN DE LA RELACIÓN DE TRABAJO ni afecta la antigüedad acumulada.`, { bold: true });
 
-  _hSeccion(state, 'DURACION');
+  _hSeccion(state, 'DURACIÓN');
   _p(state, causa.duracion);
   if (d.fecha_fin_estimada) {
     _p(state, `Fecha estimada de conclusión: ${formatDateLong(d.fecha_fin_estimada)}. Si la causa termina antes, la suspensión concluye en ese momento.`);
   }
 
-  _hSeccion(state, 'REINCORPORACION');
+  _hSeccion(state, 'REINCORPORACIÓN');
   _p(state, causa.retorno);
   _p(state, `Se le solicita informar por escrito, en cuanto cese la causa, para programar su reincorporación. Cualquier duda puede plantearla en ${d.contacto || u.domicilio || _OP_LINEA}.`);
 
@@ -382,10 +382,10 @@ function generateAvisoSuspension(empresa, trab, datos = {}, sucursal = null, opt
   const { ml, tw } = state;
   const colW = tw / 2 - 8;
   const y0 = state.y;
-  const y1 = _firmaConIdentificacion(state, 'POR EL PATRON', d.emite || u.representante,
+  const y1 = _firmaConIdentificacion(state, 'POR EL PATRÓN', d.emite || u.representante,
     d.emite_ine, u.domicilio, ml, colW);
   state.y = y0;
-  const y2 = _firmaConIdentificacion(state, 'RECIBI — LA PERSONA TRABAJADORA', trab.nombre,
+  const y2 = _firmaConIdentificacion(state, 'RECIBÍ — LA PERSONA TRABAJADORA', trab.nombre,
     trab.num_identificacion, trab.domicilio, ml + colW + 16, colW);
   state.y = Math.max(y1, y2) + 8;
   if (d.testigo1_nombre || d.testigo2_nombre) _bloqueTestigos(state, d);
@@ -415,7 +415,7 @@ function generateActaEntregaRecepcion(empresa, trab, datos = {}, sucursal = null
   const fecha = d.fecha || new Date().toISOString().split('T')[0];
   const state = _initDocLegal(
     'Acta de Entrega-Recepción del Puesto',
-    'Constancia de entrega de bienes, información y asuntos en tramite',
+    'Constancia de entrega de bienes, información y asuntos en trámite',
     u, 'ACTAER'
   );
 
@@ -427,7 +427,7 @@ function generateActaEntregaRecepcion(empresa, trab, datos = {}, sucursal = null
     partidas.map(p => [p.concepto, p.descripcion || '', p.cantidad != null ? String(p.cantidad) : '', p.estado || '']));
 
   if (d.asuntos_pendientes) {
-    _hSeccion(state, 'II. ASUNTOS EN TRAMITE');
+    _hSeccion(state, 'II. ASUNTOS EN TRÁMITE');
     _p(state, d.asuntos_pendientes);
   }
 
@@ -440,8 +440,8 @@ function generateActaEntregaRecepcion(empresa, trab, datos = {}, sucursal = null
   }
 
   _hSeccion(state, 'MANIFESTACIONES');
-  _p(state, `Quien entrega manifiesta que las partidas descritas comprenden la totalidad de los bienes, documentos e información que tenia asignados. ${d.manifestacion_entrega || ''}`);
-  _p(state, `Quien recibe manifiesta que las recibio en el estado que se consigna, y que la revisión de fondo de saldos, expedientes y cartera se realizara dentro de los ${d.plazo_revision || 'quince días'} siguientes, plazo dentro del cual podrá formular observaciones que se harán constar por separado.`);
+  _p(state, `Quien entrega manifiesta que las partidas descritas comprenden la totalidad de los bienes, documentos e información que tenía asignados. ${d.manifestacion_entrega || ''}`);
+  _p(state, `Quien recibe manifiesta que las recibió en el estado que se consigna, y que la revisión de fondo de saldos, expedientes y cartera se realizará dentro de los ${d.plazo_revision || 'quince días'} siguientes, plazo dentro del cual podrá formular observaciones que se harán constar por separado.`);
   _p(state, `Esta acta no constituye finiquito ni implica renuncia de derecho alguno de ninguna de las partes.`);
 
   if (d.hora_cierre) {
@@ -486,19 +486,19 @@ function generateCartaNoAdeudo(empresa, trab, datos = {}, sucursal = null, opts 
   _p(state, `A QUIEN CORRESPONDA`, { bold: true });
   _gap(state, 3);
 
-  _p(state, `${u.nombre}${u.rfc ? `, R.F.C. ${u.rfc}` : ''}, hace constar que ${trab.nombre}${trab.curp ? `, CURP ${trab.curp}` : ''}, quien se desempeno como ${trab.puesto || _OP_LINEA}${trab.fecha_ingreso ? ` del ${formatDateLong(trab.fecha_ingreso)}` : ''}${trab.fecha_baja ? ` al ${formatDateLong(trab.fecha_baja)}` : ''}, NO TIENE ADEUDO ALGUNO con esta empresa por concepto de prestamos, anticipos de salario, faltantes, herramienta, equipo ni cualquier otro.`);
+  _p(state, `${u.nombre}${u.rfc ? `, R.F.C. ${u.rfc}` : ''}, hace constar que ${trab.nombre}${trab.curp ? `, CURP ${trab.curp}` : ''}, quien se desempeñó como ${trab.puesto || _OP_LINEA}${trab.fecha_ingreso ? ` del ${formatDateLong(trab.fecha_ingreso)}` : ''}${trab.fecha_baja ? ` al ${formatDateLong(trab.fecha_baja)}` : ''}, NO TIENE ADEUDO ALGUNO con esta empresa por concepto de préstamos, anticipos de salario, faltantes, herramienta, equipo ni cualquier otro.`);
 
-  _p(state, `Asimismo, hace constar que devolvio la totalidad de los bienes que le fueron asignados${d.detalle_bienes ? `: ${d.detalle_bienes}` : ''}, y que no existen procedimientos internos pendientes en su contra.`);
+  _p(state, `Asimismo, hace constar que devolvió la totalidad de los bienes que le fueron asignados${d.detalle_bienes ? `: ${d.detalle_bienes}` : ''}, y que no existen procedimientos internos pendientes en su contra.`);
 
   _p(state, `Se extiende la presente a petición de la persona interesada, para los usos legales a que haya lugar.`);
 
   _recuadro(state,
-    'Esta carta acredita unicamente que EL PATRON no tiene reclamación económica en contra de la persona trabajadora. No constituye finiquito, no implica que la persona trabajadora renuncie a derecho alguno, y no puede oponersele como reconocimiento de que nada se le adeuda: una declaración en ese sentido seria nula conforme al artículo 5o. fracción XIII de la Ley Federal del Trabajo.',
+    'Esta carta acredita únicamente que EL PATRÓN no tiene reclamación económica en contra de la persona trabajadora. No constituye finiquito, no implica que la persona trabajadora renuncie a derecho alguno, y no puede oponérsele como reconocimiento de que nada se le adeuda: una declaración en ese sentido sería nula conforme al artículo 5o. fracción XIII de la Ley Federal del Trabajo.',
     'info');
 
   _gap(state, 12);
   const { ml, tw } = state;
-  _firmaConIdentificacion(state, 'POR EL PATRON', d.emite || u.representante,
+  _firmaConIdentificacion(state, 'POR EL PATRÓN', d.emite || u.representante,
     d.emite_ine, u.domicilio, ml, Math.min(tw * 0.55, 100));
   state.y += 10;
 
@@ -577,10 +577,10 @@ function generateAutorizacionDescuento(empresa, trab, datos = {}, sucursal = nul
   );
   _ciudadFecha(state, u.ciudad || '', fecha);
 
-  _p(state, `Convenio que celebran ${u.nombre}, en adelante EL PATRON, y ${trab.nombre}${trab.curp ? `, CURP ${trab.curp}` : ''}, en adelante LA PERSONA TRABAJADORA, respecto del adeudo y su forma de pago.`);
+  _p(state, `Convenio que celebran ${u.nombre}, en adelante EL PATRÓN, y ${trab.nombre}${trab.curp ? `, CURP ${trab.curp}` : ''}, en adelante LA PERSONA TRABAJADORA, respecto del adeudo y su forma de pago.`);
 
   _hOrdinal(state, 'PRIMERA', 'Concepto y monto');
-  _p(state, `LA PERSONA TRABAJADORA reconoce adeudar a EL PATRON la cantidad de ${fmt(monto)} por concepto de ${d.concepto}${d.fecha_origen ? `, originado el ${formatDateLong(d.fecha_origen)}` : ''}.`);
+  _p(state, `LA PERSONA TRABAJADORA reconoce adeudar a EL PATRÓN la cantidad de ${fmt(monto)} por concepto de ${d.concepto}${d.fecha_origen ? `, originado el ${formatDateLong(d.fecha_origen)}` : ''}.`);
 
   _hOrdinal(state, 'SEGUNDA', 'Forma de pago');
   _p(state, `Ambas partes convienen en que el adeudo se cubra mediante descuento de ${fmt(descuento)} en cada periodo de pago ${periodicidad}, a partir del ${formatDateLong(d.fecha_primer_descuento || fecha)}, en aproximadamente ${numPagos} descuento(s), hasta cubrir el total.`);
@@ -596,19 +596,19 @@ function generateAutorizacionDescuento(empresa, trab, datos = {}, sucursal = nul
 
   _hOrdinal(state, 'TERCERA', 'Límites legales');
   _p(state, `Las partes reconocen que el artículo 110 fracción I de la Ley Federal del Trabajo establece que la cantidad exigible en ningún caso podrá ser mayor del importe de los salarios de un mes, y que el descuento será el que convengan sin que pueda ser mayor del TREINTA POR CIENTO DEL EXCEDENTE DEL SALARIO MÍNIMO. El descuento pactado respeta ambos límites.`);
-  _p(state, `Si el salario de LA PERSONA TRABAJADORA disminuye y el descuento convenido dejara de respetar el tope, EL PATRON lo ajustara a la baja sin necesidad de nuevo convenio.`);
+  _p(state, `Si el salario de LA PERSONA TRABAJADORA disminuye y el descuento convenido dejara de respetar el tope, EL PATRÓN lo ajustará a la baja sin necesidad de nuevo convenio.`);
 
   _hOrdinal(state, 'CUARTA', 'Terminación de la relación');
-  _p(state, `Si la relación de trabajo termina antes de cubrirse el adeudo, el saldo no se descuenta automaticamente del finiquito: su compensación requiere el acuerdo expreso de LA PERSONA TRABAJADORA en ese momento, o bien la via legal que corresponda. Los salarios devengados y las prestaciones generadas no son renunciables (artículo 33 de la Ley Federal del Trabajo).`, { bold: true });
+  _p(state, `Si la relación de trabajo termina antes de cubrirse el adeudo, el saldo no se descuenta automáticamente del finiquito: su compensación requiere el acuerdo expreso de LA PERSONA TRABAJADORA en ese momento, o bien la vía legal que corresponda. Los salarios devengados y las prestaciones generadas no son renunciables (artículo 33 de la Ley Federal del Trabajo).`, { bold: true });
 
   _hOrdinal(state, 'QUINTA', 'Voluntariedad');
-  _p(state, `LA PERSONA TRABAJADORA manifiesta que suscribe este convenio libremente y que se le explico su contenido. Puede liquidar el saldo anticipadamente en cualquier momento, sin penalización alguna. Este convenio no genera intereses.`);
+  _p(state, `LA PERSONA TRABAJADORA manifiesta que suscribe este convenio libremente y que se le explicó su contenido. Puede liquidar el saldo anticipadamente en cualquier momento, sin penalización alguna. Este convenio no genera intereses.`);
 
   _gap(state, 8);
   const { ml, tw } = state;
   const colW = tw / 2 - 8;
   const y0 = state.y;
-  const y1 = _firmaConIdentificacion(state, 'EL PATRON', d.emite || u.representante,
+  const y1 = _firmaConIdentificacion(state, 'EL PATRÓN', d.emite || u.representante,
     d.emite_ine, u.domicilio, ml, colW);
   state.y = y0;
   const y2 = _firmaConIdentificacion(state, 'LA PERSONA TRABAJADORA', trab.nombre,
@@ -650,9 +650,9 @@ function generateCartaOferta(empresa, datos = {}, sucursal = null, opts = {}) {
   _gap(state, 3);
   _p(state, `Nos complace ofrecerle incorporarse a ${u.nombre} en las condiciones siguientes:`);
 
-  _table(state, [['Condicion', 'Propuesta']], [
+  _table(state, [['Condición', 'Propuesta']], [
     ['Puesto',                d.puesto],
-    ['Area o departamento',   d.area || ''],
+    ['Área o departamento',   d.area || ''],
     ['Fecha de ingreso propuesta', d.fecha_ingreso ? formatDateLong(d.fecha_ingreso) : _OP_LINEA],
     ['Tipo de contrato',      d.tipo_contrato || 'Por tiempo indeterminado'],
     ['Salario',               `${fmt(Number(d.salario))} ${d.periodo_salario || 'mensual'} bruto`],
@@ -669,13 +669,13 @@ function generateCartaOferta(empresa, datos = {}, sucursal = null, opts = {}) {
 
   if (d.periodo_prueba_dias) {
     _hSeccion(state, 'PERIODO A PRUEBA');
-    _p(state, `Se propone un periodo a prueba de ${String(d.periodo_prueba_dias)} días, en los términos del artículo 39-A de la Ley Federal del Trabajo. Durante el, la relación es de trabajo para todos los efectos y se cotiza ante el Instituto Mexicano del Seguro Social.`);
+    _p(state, `Se propone un periodo a prueba de ${String(d.periodo_prueba_dias)} días, en los términos del artículo 39-A de la Ley Federal del Trabajo. Durante él, la relación es de trabajo para todos los efectos y se cotiza ante el Instituto Mexicano del Seguro Social.`);
   }
 
   _hSeccion(state, 'ALCANCE DE ESTA OFERTA');
-  _p(state, `Esta carta es una PROPUESTA y no sustituye al contrato individual de trabajo, que se celebrara por escrito antes del inicio de labores con los requisitos del artículo 25 de la Ley Federal del Trabajo. Las condiciones definitivas serán las que consten en ese contrato.`, { bold: true });
-  _p(state, `La oferta esta vigente hasta el ${d.vigencia ? formatDateLong(d.vigencia) : _OP_LINEA}${d.condicionada ? `, y queda sujeta a ${d.condicionada}` : ''}.`);
-  _p(state, `Los datos personales que nos proporcione se tratan conforme al Aviso de Privacidad de la empresa. Si la relación no llega a formalizarse, se conservan unicamente por el tiempo necesario para acreditar el proceso de selección.`);
+  _p(state, `Esta carta es una PROPUESTA y no sustituye al contrato individual de trabajo, que se celebrará por escrito antes del inicio de labores con los requisitos del artículo 25 de la Ley Federal del Trabajo. Las condiciones definitivas serán las que consten en ese contrato.`, { bold: true });
+  _p(state, `La oferta está vigente hasta el ${d.vigencia ? formatDateLong(d.vigencia) : _OP_LINEA}${d.condicionada ? `, y queda sujeta a ${d.condicionada}` : ''}.`);
+  _p(state, `Los datos personales que nos proporcione se tratan conforme al Aviso de Privacidad de la empresa. Si la relación no llega a formalizarse, se conservan únicamente por el tiempo necesario para acreditar el proceso de selección.`);
 
   _gap(state, 10);
   const { ml, tw } = state;
@@ -716,7 +716,7 @@ function generateSolicitudEmpleo(empresa, datos = {}, sucursal = null, opts = {}
   _table(state, [['Concepto', 'Dato']], [
     linea('Puesto al que aspira',   d.puesto),
     linea('Fecha de la solicitud',  d.fecha ? formatDateShort(d.fecha) : new Date().toLocaleDateString('es-MX')),
-    linea('Como se entero de la vacante', d.fuente),
+    linea('Cómo se enteró de la vacante', d.fuente),
   ]);
 
   _hSeccion(state, 'II. DATOS PERSONALES');
@@ -727,29 +727,29 @@ function generateSolicitudEmpleo(empresa, datos = {}, sucursal = null, opts = {}
     linea('R.F.C.',            d.rfc),
     linea('Número de seguridad social', d.nss),
     linea('Domicilio',         d.domicilio),
-    linea('Telefono',          d.telefono),
+    linea('Teléfono',          d.telefono),
     linea('Correo electrónico', d.email),
     linea('Contacto en caso de emergencia', d.contacto_emergencia),
   ]);
 
   _recuadro(state,
-    'No se solicitan datos sobre estado civil, responsabilidades familiares, embarazo, religion, preferencias sexuales ni afiliación sindical. El artículo 133 fracción XIV de la Ley Federal del Trabajo prohibe exigir certificados médicos de no embarazo para el ingreso, y el artículo 3o. prohibe la discriminación por esos motivos.',
+    'No se solicitan datos sobre estado civil, responsabilidades familiares, embarazo, religión, preferencias sexuales ni afiliación sindical. El artículo 133 fracción XIV de la Ley Federal del Trabajo prohibe exigir certificados médicos de no embarazo para el ingreso, y el artículo 3o. prohibe la discriminación por esos motivos.',
     'info');
 
   _hSeccion(state, 'III. ESCOLARIDAD Y CAPACITACIÓN');
-  _table(state, [['Nivel', 'Institucion', 'Periodo', 'Documento obtenido']],
+  _table(state, [['Nivel', 'Institución', 'Periodo', 'Documento obtenido']],
     (d.escolaridad?.length ? d.escolaridad : [{}, {}, {}])
       .map(e => [e.nivel || _OP_LINEA, e.institucion || '', e.periodo || '', e.documento || '']));
 
   _hSeccion(state, 'IV. EXPERIENCIA LABORAL');
-  _table(state, [['Empresa', 'Puesto', 'Periodo', 'Motivo de separación', 'Referencia y telefono']],
+  _table(state, [['Empresa', 'Puesto', 'Periodo', 'Motivo de separación', 'Referencia y teléfono']],
     (d.experiencia?.length ? d.experiencia : [{}, {}, {}])
       .map(e => [e.empresa || _OP_LINEA, e.puesto || '', e.periodo || '', e.motivo || '', e.referencia || '']));
 
   _hSeccion(state, 'V. DECLARACIÓN DE VERACIDAD');
-  _p(state, `Declaro bajo protesta de decir verdad que la información asentada en esta solicitud y en los documentos que la acompanan es VERDADERA, y que los certificados, constancias y referencias que presento son autenticos.`, { bold: true });
-  _p(state, `Me doy por enterado de que, conforme al artículo 47 fracción I de la Ley Federal del Trabajo, el patron puede rescindir la relación de trabajo sin responsabilidad cuando el trabajador lo engana con certificados falsos o referencias en las que se atribuya capacidades, aptitudes o facultades de que carece, y de que esa causa DEJA DE TENER EFECTO DESPUES DE TREINTA DÍAS de prestar servicios.`);
-  _p(state, `Autorizo a ${u.nombre} a verificar las referencias laborales y los datos aquí asentados. Mis datos personales se tratan conforme al Aviso de Privacidad de la empresa, que se pone a mi disposición en este acto (artículo 16 de la Ley Federal de Protección de Datos Personales en Posesion de los Particulares).`);
+  _p(state, `Declaro bajo protesta de decir verdad que la información asentada en esta solicitud y en los documentos que la acompañan es VERDADERA, y que los certificados, constancias y referencias que presento son auténticos.`, { bold: true });
+  _p(state, `Me doy por enterado de que, conforme al artículo 47 fracción I de la Ley Federal del Trabajo, el patrón puede rescindir la relación de trabajo sin responsabilidad cuando el trabajador lo engaña con certificados falsos o referencias en las que se atribuya capacidades, aptitudes o facultades de que carece, y de que esa causa DEJA DE TENER EFECTO DESPUÉS DE TREINTA DÍAS de prestar servicios.`);
+  _p(state, `Autorizo a ${u.nombre} a verificar las referencias laborales y los datos aquí asentados. Mis datos personales se tratan conforme al Aviso de Privacidad de la empresa, que se pone a mi disposición en este acto (artículo 16 de la Ley Federal de Protección de Datos Personales en Posesión de los Particulares).`);
   _p(state, `Entiendo que esta solicitud NO constituye contrato de trabajo ni obliga a la empresa a contratarme.`);
 
   _gap(state, 12);

@@ -254,7 +254,7 @@ async function generarReciboNominaBlob(reciboId) {
   doc.setLineDash([2,2]);
   doc.rect(ml, y, tw, 16);
   doc.setLineDash([]);
-  doc.setFont('Roboto','italic'); doc.setFontSize(7.5); doc.setTextColor(170,170,170);
+  doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(170,170,170);
   doc.text('Timbrado CFDI — Próximamente (Art. 99 Fracc. III LISR)', pw/2, y+9, { align:'center' });
   y += 24;
 
@@ -267,7 +267,7 @@ async function generarReciboNominaBlob(reciboId) {
   doc.line(cf1, y+18, cf1+colW, y+18);
   doc.line(cf2, y+18, cf2+colW, y+18);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE', cf1+colW/2, y+23, {align:'center'});
+  doc.text('EL PATRÓN / REPRESENTANTE', cf1+colW/2, y+23, {align:'center'});
   doc.text('EL TRABAJADOR',             cf2+colW/2, y+23, {align:'center'});
   doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
   doc.text(empresa.nombre||'', cf1+colW/2, y+28, {align:'center'});
@@ -325,7 +325,7 @@ function pdfSignatures(doc, patronStr, trabajadorStr, y, ml, mr) {
   doc.line(ml, sigY, mid - 12, sigY);
   doc.line(mid + 12, sigY, pw - mr, sigY);
   doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE', (ml + mid - 12)/2, sigY + 5, { align:'center' });
+  doc.text('EL PATRÓN / REPRESENTANTE', (ml + mid - 12)/2, sigY + 5, { align:'center' });
   doc.text('EL TRABAJADOR', (mid + 12 + pw - mr)/2, sigY + 5, { align:'center' });
   doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(100,100,100);
   const pLines = doc.splitTextToSize(patronStr, mid - ml - 20);
@@ -340,8 +340,27 @@ function pdfSignatures(doc, patronStr, trabajadorStr, y, ml, mr) {
 //  Entrada: generateContrato(trabajadorId, tipoContrato)
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** Punto de entrada asíncrono: carga datos de Supabase y genera el PDF. */
-async function generateContrato(trabajadorId, tipoContrato) {
+/**
+ * Punto de entrada asíncrono: carga datos de Supabase y genera el PDF.
+ *
+ * Es la ÚNICA vía para emitir un contrato individual de trabajo. La versión
+ * anterior (`generateContratoPDF`) se retiró: imprimía diez cláusulas contra
+ * las veinte de ésta y omitía la designación de beneficiarios que el Art. 25
+ * fracc. X LFT exige que el contrato contenga, de modo que el alta de
+ * trabajador y el kit de defensa archivaban un contrato materialmente más
+ * pobre que el que emitía el tab Contratos para el mismo trabajador.
+ *
+ * Propaga siempre los errores de validación (ciudad, jornada, jornada máxima)
+ * en vez de mostrarlos con alert(): cada punto de entrada necesita decidir qué
+ * hacer con ellos. El kit de defensa los anota en su lista de faltantes; el
+ * alta de trabajador continúa con el movimiento IMSS y avisa al final; el tab
+ * Contratos sí los muestra. Los cinco llamadores tienen su propio catch.
+ *
+ * @param {Object}  [opts]
+ * @param {boolean} [opts.asBlob]  Devuelve el PDF como Blob en vez de
+ *   descargarlo, para empaquetarlo en un ZIP.
+ */
+async function generateContrato(trabajadorId, tipoContrato, opts = {}) {
   try {
     const _sb = window.supabase;
     const { data: { user } } = await _sb.auth.getUser();
@@ -362,10 +381,10 @@ async function generateContrato(trabajadorId, tipoContrato) {
       temporada:     generateContratoTemporada,
       comision:      generateContratoComision,
     };
-    await (generators[tipoContrato] || generateContratoIndeterminado)(data);
+    return await (generators[tipoContrato] || generateContratoIndeterminado)(data, opts);
   } catch(err) {
     console.error('generateContrato:', err);
-    alert('Error al generar contrato: ' + (err.message || err));
+    throw err;
   }
 }
 
@@ -402,7 +421,7 @@ function _buildContratoData(trab, empresa, sucursal) {
     fechaIngresoReconocida: trab.fecha_ingreso_reconocida || trab.fecha_ingreso || '',
     salario:             trab.salario_mensual  || 0,
     periodoSalario:      trab.periodo_salario  || 'mensual',
-    formaPago:           trab.forma_pago === 'efectivo' ? 'efectivo' : 'deposito bancario',
+    formaPago:           trab.forma_pago === 'efectivo' ? 'efectivo' : 'depósito bancario',
     diasPago:            trab.dias_pago        || '',
     tipoPruebaDias:      trab.periodo_prueba_dias || 30,
     funciones:           trab.funciones        || `Las inherentes al puesto de ${trab.puesto || '[PUESTO]'}`,
@@ -505,9 +524,9 @@ function _textoLugarTrabajo(domicilioBase) {
 function _textoJornada(data, anio = new Date().getFullYear()) {
   const max = jornadaMaximaVigente(anio);
   const hrs = horasSemanalesPactadas(data);
-  const ref = `conforme al artículo 59 de la Ley Federal del Trabajo y al régimen de transición previsto en la reforma publicada en el Diario Oficial de la Federacion el 1 de mayo de 2026`;
+  const ref = `conforme al artículo 59 de la Ley Federal del Trabajo y al régimen de transición previsto en la reforma publicada en el Diario Oficial de la Federación el 1 de mayo de 2026`;
   if (hrs === null) {
-    return `La jornada semanal pactada no excedera el máximo legal de ${max} horas aplicable en ${anio} ${ref}.`;
+    return `La jornada semanal pactada no excederá el máximo legal de ${max} horas aplicable en ${anio} ${ref}.`;
   }
   return `La jornada semanal pactada es de ${hrs} horas, sin exceder el máximo legal de ${max} horas semanales aplicable en ${anio} ${ref}.`;
 }
@@ -593,7 +612,7 @@ function _footerFolio(doc, ml, mr, folio, razonSocial, notaExtra, hash8) {
       doc.line(ml, ph - 17, ml + 36, ph - 17);
       doc.line(mid + 6, ph - 17, mid + 42, ph - 17);
       doc.setFontSize(6); doc.setFont('Roboto','normal'); doc.setTextColor(150,150,150);
-      doc.text('Rúbrica PATRON', ml, ph - 14.5);
+      doc.text('Rúbrica PATRÓN', ml, ph - 14.5);
       doc.text('Rúbrica TRABAJADOR', mid + 6, ph - 14.5);
     }
     doc.setDrawColor(220,220,220); doc.setLineWidth(0.2);
@@ -640,8 +659,13 @@ async function _registrarDocumentoGenerado({ empresaId, trabajadorId, tipoDocume
 
 /** Cierra un contrato: calcula el hash del documento tal cual quedó
  * renderizado (todavía sin pie), estampa el pie con folio + hash + rúbrica,
- * registra la trazabilidad y dispara la descarga. */
-async function _cerrarContrato(state, data, tipoDocumento, nombreArchivo) {
+ * registra la trazabilidad y dispara la descarga.
+ *
+ * Con `opts.asBlob` devuelve el Blob en vez de descargarlo. La trazabilidad se
+ * registra igual: el kit de defensa emite un ejemplar real del contrato, con
+ * su propio folio y su propio hash, y conviene que quede constancia de cuándo
+ * se generó. */
+async function _cerrarContrato(state, data, tipoDocumento, nombreArchivo, opts = {}) {
   const hash = await _hashDocumento(state.doc);
   _footerFolio(state.doc, state.ml, state.mr, state.folio, data.razonSocial, undefined, hash.slice(0, 8));
   await _registrarDocumentoGenerado({
@@ -653,7 +677,9 @@ async function _cerrarContrato(state, data, tipoDocumento, nombreArchivo) {
     generadoPor: data.generadoPor,
     parametros: data,
   });
+  if (opts.asBlob) return state.doc.output('blob');
   state.doc.save(nombreArchivo);
+  return state.doc;
 }
 
 function _newPage(state) {
@@ -770,7 +796,7 @@ function _clausulasComunes(state, data, start) {
 
   const prC = data.prestaciones || prestacionesEmpresa();
   const vacTxt = prC.vacDiasExtra > 0
-    ? `Vacaciones conforme al Art. 76 LFT MAS ${prC.vacDiasExtra} día(s) adicionales otorgados por EL PATRON (superior al mínimo de ley)`
+    ? `Vacaciones conforme al Art. 76 LFT MÁS ${prC.vacDiasExtra} día(s) adicionales otorgados por EL PATRÓN (superior al mínimo de ley)`
     : `Vacaciones conforme al Art. 76 LFT (12 días el primer año, con incrementos bienales)`;
   const pvTxt = prC.primaVacPct > 0.25
     ? `Prima vacacional del ${(prC.primaVacPct*100).toFixed(0)}% (superior al mínimo del 25%, Art. 80 LFT)`
@@ -780,14 +806,14 @@ function _clausulasComunes(state, data, start) {
     : `Aguinaldo mínimo de 15 días de salario antes del 20 de diciembre (Art. 87 LFT)`;
 
   _h(state, n++, 'Prestaciones de Ley');
-  _p(state, `EL TRABAJADOR tendrá derecho a todas las prestaciones mínimas de la Ley Federal del Trabajo: a) ${vacTxt}; b) ${pvTxt}; c) ${agTxt}; d) Participación de Utilidades (Art. 117 LFT); e) Afiliación al IMSS; f) Aportaciones al INFONAVIT (Art. 29 Ley INFONAVIT); g) Prima de antiguedad (Art. 162 LFT).`);
+  _p(state, `EL TRABAJADOR tendrá derecho a todas las prestaciones mínimas de la Ley Federal del Trabajo: a) ${vacTxt}; b) ${pvTxt}; c) ${agTxt}; d) Participación de Utilidades (Art. 117 LFT); e) Afiliación al IMSS; f) Aportaciones al INFONAVIT (Art. 29 Ley INFONAVIT); g) Prima de antigüedad (Art. 162 LFT).`);
 
   // ── Prestaciones adicionales (solo si aplican al trabajador/empresa) ──────
   const adics = [];
   if (data.fondoAhorroActivo || prC.fondoAhorro.activo) {
     const pctT = data.fondoAhorroActivo ? data.fondoAhorroPct : prC.fondoAhorro.pctTrabajador;
     const pctP = data.fondoAhorroActivo ? data.fondoAhorroPct : prC.fondoAhorro.pctPatron;
-    adics.push(`Fondo de ahorro con aportación del ${(pctT*100).toFixed(1)}% a cargo de EL TRABAJADOR y ${(pctP*100).toFixed(1)}% a cargo de EL PATRON, en términos del Art. 110 fracción IV LFT`);
+    adics.push(`Fondo de ahorro con aportación del ${(pctT*100).toFixed(1)}% a cargo de EL TRABAJADOR y ${(pctP*100).toFixed(1)}% a cargo de EL PATRÓN, en términos del Art. 110 fracción IV LFT`);
   }
   if ((data.valesDespensaTrab || 0) > 0) {
     adics.push(`Vales de despensa por $${Number(data.valesDespensaTrab).toFixed(2)} M.N. por periodo de pago`);
@@ -809,7 +835,7 @@ function _clausulasComunes(state, data, start) {
   }
   if (adics.length > 0) {
     _h(state, n++, 'Prestaciones Adicionales');
-    _p(state, `Además de las prestaciones mínimas de ley, EL PATRON otorga a EL TRABAJADOR las siguientes prestaciones adicionales: ${adics.map((a,i) => String.fromCharCode(97+i) + ') ' + a).join('; ')}. Estas prestaciones se otorgan en beneficio de EL TRABAJADOR y no podrán ser inferiores a los mínimos establecidos en la Ley Federal del Trabajo.`);
+    _p(state, `Además de las prestaciones mínimas de ley, EL PATRÓN otorga a EL TRABAJADOR las siguientes prestaciones adicionales: ${adics.map((a,i) => String.fromCharCode(97+i) + ') ' + a).join('; ')}. Estas prestaciones se otorgan en beneficio de EL TRABAJADOR y no podrán ser inferiores a los mínimos establecidos en la Ley Federal del Trabajo.`);
   }
 
   _h(state, n++, 'Instrumentos y Herramientas de Trabajo');
@@ -849,12 +875,29 @@ function _clausulasComunes(state, data, start) {
 
   _h(state, n++, 'Beneficiarios (Art. 25 fracc. X LFT)');
   _p(state, CLAUSULAS.beneficiariosIntro);
+  // Cuando el beneficiario no está capturado se dejan renglones en blanco para
+  // llenarlos al firmar, no corchetes con el nombre del campo: el trabajador
+  // designa a sus beneficiarios de su puño y letra, y "[NOMBRE BENEFICIARIO 1]"
+  // hace ver el contrato como una plantilla a medio llenar. El segundo renglón
+  // se rotula como opcional en la propia línea, sin corchetes.
+  // Los renglones sin capturar se dejan VACÍOS, no con "[NOMBRE BENEFICIARIO 1]"
+  // ni con una línea de guiones bajos: el borde de la celda ya delimita el
+  // espacio donde el trabajador escribe, los corchetes hacen ver el contrato
+  // como plantilla a medio llenar, y los guiones bajos no se pueden partir, así
+  // que desbordan la tabla fuera del margen.
   const bRows = [];
-  if (data.beneficiario1Nombre) bRows.push([data.beneficiario1Nombre, data.beneficiario1Parentesco, data.beneficiario1Telefono]);
-  else bRows.push(['[NOMBRE BENEFICIARIO 1]','[PARENTESCO]','[TELEFONO]']);
-  if (data.beneficiario2Nombre) bRows.push([data.beneficiario2Nombre, data.beneficiario2Parentesco, data.beneficiario2Telefono]);
-  else bRows.push(['[NOMBRE BENEFICIARIO 2 — OPCIONAL]','','']);
-  _table(state, [['Nombre Completo','Parentesco','Telefono']], bRows);
+  bRows.push(data.beneficiario1Nombre
+    ? [data.beneficiario1Nombre, data.beneficiario1Parentesco || '', data.beneficiario1Telefono || '']
+    : ['', '', '']);
+  bRows.push(data.beneficiario2Nombre
+    ? [data.beneficiario2Nombre, data.beneficiario2Parentesco || '', data.beneficiario2Telefono || '']
+    : ['', '', '']);
+  _table(state, [['Nombre Completo','Parentesco','Teléfono']], bRows,
+    { bodyStyles: { minCellHeight: 9 } });
+  if (!data.beneficiario1Nombre || !data.beneficiario2Nombre) {
+    _p(state, 'Los renglones en blanco los llena EL TRABAJADOR de su puño y letra al firmar. La designación de un segundo beneficiario es opcional.',
+      { fontSize: 8, color: [110,110,110] });
+  }
   // La designación del Art. 25 fr. X no autoriza al patrón a pagar directamente:
   // el Art. 503 LFT somete el pago a un procedimiento especial ante el Tribunal,
   // y sólo el pago hecho en cumplimiento de su resolución libera al patrón
@@ -862,7 +905,7 @@ function _clausulasComunes(state, data, start) {
   // patrón expuesto a volver a pagar a quien el Tribunal reconozca después.
   _p(state, CLAUSULAS.beneficiariosAdvertencia);
 
-  _h(state, n++, 'Reconocimiento de Antiguedad');
+  _h(state, n++, 'Reconocimiento de Antigüedad');
   _p(state, _sustituir(CLAUSULAS.antiguedad, {
     FECHA_ANTIGUEDAD: npDate((data.fechaIngresoReconocida || data.fechaIngreso) + 'T00:00:00'),
   }));
@@ -899,7 +942,7 @@ function _firmas(state, data) {
   doc.line(c1, y0+50, c1+colW, y0+50);
   doc.line(c2, y0+50, c2+colW, y0+50);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE', c1+colW/2, y0+25, {align:'center'});
+  doc.text('EL PATRÓN / REPRESENTANTE', c1+colW/2, y0+25, {align:'center'});
   doc.text('EL TRABAJADOR',             c2+colW/2, y0+25, {align:'center'});
   doc.text('TESTIGO 1',                 c1+colW/2, y0+55, {align:'center'});
   doc.text('TESTIGO 2',                 c2+colW/2, y0+55, {align:'center'});
@@ -912,97 +955,97 @@ function _firmas(state, data) {
 }
 
 // ── Generador 1: Tiempo Indeterminado ────────────────────────────────────────
-async function generateContratoIndeterminado(data) {
+async function generateContratoIndeterminado(data, opts = {}) {
   const state = _initContratoDoc(
     'CONTRATO INDIVIDUAL DE TRABAJO POR TIEMPO INDETERMINADO',
     'Artículo 35 — Ley Federal del Trabajo 2026', data);
 
   _h(state, 1, 'Duración (Art. 35 LFT)');
-  _p(state, `El presente contrato se celebra por TIEMPO INDETERMINADO entre ${data.razonSocial}, con RFC ${data.rfcPatron}, representada por ${data.representanteLegal || '[REPRESENTANTE]'}, con domicilio en ${data.domicilioSucursal || data.domicilioFiscal}, en adelante "EL PATRON"; y el C. ${data.nombre}, con RFC ${data.rfc}, CURP ${data.curp}, NSS ${data.nss}, en adelante "EL TRABAJADOR". La relación laboral inicia el ${npDate(data.fechaIngreso+'T00:00:00')} con vigencia indefinida.`);
+  _p(state, `El presente contrato se celebra por TIEMPO INDETERMINADO entre ${data.razonSocial}, con RFC ${data.rfcPatron}, representada por ${data.representanteLegal || '[REPRESENTANTE]'}, con domicilio en ${data.domicilioSucursal || data.domicilioFiscal}, en adelante "EL PATRÓN"; y el C. ${data.nombre}, con RFC ${data.rfc}, CURP ${data.curp}, NSS ${data.nss}, en adelante "EL TRABAJADOR". La relación laboral inicia el ${npDate(data.fechaIngreso+'T00:00:00')} con vigencia indefinida.`);
 
   _h(state, 2, `Periodo de Prueba — ${data.tipoPruebaDias} días (Art. 39-A LFT)`);
-  _p(state, `Las partes convienen un periodo de prueba de ${data.tipoPruebaDias} días naturales contados desde el inicio de la relación. Durante este lapso EL PATRON evaluara el desempeno y aptitudes de EL TRABAJADOR. Si al término no se notifica rescisión, el contrato queda ratificado de pleno derecho.`);
+  _p(state, `Las partes convienen un periodo de prueba de ${data.tipoPruebaDias} días naturales contados desde el inicio de la relación. Durante este lapso EL PATRÓN evaluará el desempeño y aptitudes de EL TRABAJADOR. Si al término no se notifica rescisión, el contrato queda ratificado de pleno derecho.`);
   if (Number(data.tipoPruebaDias) > 30) _recuadro(state, 'El periodo de 180 días aplica exclusivamente para puestos de dirección, gerencia o que requieran conocimientos o habilidades especiales (Art. 39-A, párrafo segundo, LFT).', 'warn');
 
   _h(state, 3, 'Objeto — Servicio a Prestar');
-  _p(state, `EL TRABAJADOR se obliga a prestar sus servicios personales y subordinados como ${data.puesto}${data.departamento ? ', en el area de '+data.departamento : ''}. Funciones principales:`);
+  _p(state, `EL TRABAJADOR se obliga a prestar sus servicios personales y subordinados como ${data.puesto}${data.departamento ? ', en el área de '+data.departamento : ''}. Funciones principales:`);
   _p(state, data.funciones, { indent: 4, color:[70,70,70] });
 
   _h(state, 4, 'Salario (Art. 82-88 LFT)');
-  _p(state, `EL PATRON pagara a EL TRABAJADOR un salario ${data.periodoSalario} de $${Number(data.salario).toFixed(2)} M.N. (${montoEnLetras(data.salario)}) mediante ${data.formaPago}${data.diasPago ? ', los días '+data.diasPago : ''}. El salario cubre la jornada ordinaria y no será inferior al salario mínimo vigente.`);
+  _p(state, `EL PATRÓN pagará a EL TRABAJADOR un salario ${data.periodoSalario} de $${Number(data.salario).toFixed(2)} M.N. (${montoEnLetras(data.salario)}) mediante ${data.formaPago}${data.diasPago ? ', los días '+data.diasPago : ''}. El salario cubre la jornada ordinaria y no será inferior al salario mínimo vigente.`);
 
   _h(state, 5, 'Lugar y Jornada de Trabajo');
   _p(state, `${_textoLugarTrabajo(data.domicilioSucursal || data.domicilioFiscal)} La jornada ordinaria será de ${data.horaInicio} a ${data.horaFin} horas, con descanso de ${data.horaDescansoInicio} a ${data.horaDescansoFin} horas, los días ${data.diasSemana.join(', ')}. ${_textoJornada(data)}`);
 
   _h(state, 6, 'Descanso Semanal (Art. 69 LFT)');
-  _p(state, `EL TRABAJADOR disfrutara de un día de descanso por cada seis laborados, preferentemente el ${data.diaDescanso}, con salario integro. Si labora en día de descanso percibirá el doble del salario además del ordinario.`);
+  _p(state, `EL TRABAJADOR disfrutará de un día de descanso por cada seis laborados, preferentemente el ${data.diaDescanso}, con salario íntegro. Si labora en día de descanso percibirá el doble del salario además del ordinario.`);
 
   _clausulasComunes(state, data, 7);
   _firmas(state, data);
-  await _cerrarContrato(state, data, 'contrato_indeterminado', `contrato-indeterminado-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`);
+  return await _cerrarContrato(state, data, 'contrato_indeterminado', `contrato-indeterminado-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`, opts);
 }
 
 // ── Generador 2: Tiempo Determinado ─────────────────────────────────────────
-async function generateContratoDeterminado(data) {
+async function generateContratoDeterminado(data, opts = {}) {
   const state = _initContratoDoc(
     'CONTRATO INDIVIDUAL DE TRABAJO POR TIEMPO DETERMINADO',
     'Artículo 37 — Ley Federal del Trabajo 2026', data);
 
   _h(state, 1, 'Duración y Vigencia (Art. 37 LFT)');
-  _p(state, `El presente contrato se celebra por TIEMPO DETERMINADO entre ${data.razonSocial} (EL PATRON) y el C. ${data.nombre} (EL TRABAJADOR), con vigencia del ${npDate(data.fechaIngreso+'T00:00:00')} al ${data.fechaVencimiento ? npDate(data.fechaVencimiento+'T00:00:00') : '[FECHA DE VENCIMIENTO]'}.`);
+  _p(state, `El presente contrato se celebra por TIEMPO DETERMINADO entre ${data.razonSocial} (EL PATRÓN) y el C. ${data.nombre} (EL TRABAJADOR), con vigencia del ${npDate(data.fechaIngreso+'T00:00:00')} al ${data.fechaVencimiento ? npDate(data.fechaVencimiento+'T00:00:00') : '[FECHA DE VENCIMIENTO]'}.`);
   // Art. 39 LFT: si vencido el término subsiste la materia del trabajo, la
   // relación queda prorrogada por todo el tiempo que perdure esa circunstancia.
   // Decir sólo que "concluye automáticamente" omite esa regla y crea la falsa
   // expectativa de que basta con dejar pasar la fecha: si el trabajador sigue
   // laborando, la relación continúa por ministerio de ley, no por acuerdo.
-  _p(state, `Al vencimiento del término, si subsiste la materia del trabajo la relación quedara PRORROGADA por todo el tiempo que perdure dicha circunstancia, en términos del artículo 39 de la Ley Federal del Trabajo. La conclusión de la relación al vencimiento requiere que la materia del trabajo se haya agotado; en caso contrario, la continuación de los servicios prorroga la relación por disposición de la ley, con independencia de lo pactado en esta cláusula.`);
+  _p(state, `Al vencimiento del término, si subsiste la materia del trabajo la relación quedará PRORROGADA por todo el tiempo que perdure dicha circunstancia, en términos del artículo 39 de la Ley Federal del Trabajo. La conclusión de la relación al vencimiento requiere que la materia del trabajo se haya agotado; en caso contrario, la continuación de los servicios prorroga la relación por disposición de la ley, con independencia de lo pactado en esta cláusula.`);
   _recuadro(state, 'ADVERTENCIA LEGAL: El contrato por tiempo determinado solo es válido cuando lo exige la naturaleza del trabajo, cuando tiene por objeto sustituir temporalmente a otro trabajador, o cuando lo imponga una circunstancia objetiva determinada (Art. 37 LFT). Su uso indebido convierte la relación en tiempo indeterminado (Art. 39 LFT). Renovar sucesivamente un contrato determinado sin una causa objetiva que subsista en cada renovación es uno de los supuestos que con mayor frecuencia se declaran relación por tiempo indeterminado.', 'warn');
 
   _h(state, 2, 'Objeto — Servicio a Prestar');
-  _p(state, `EL TRABAJADOR se obliga a prestar sus servicios como ${data.puesto}${data.departamento ? ' en el area de '+data.departamento : ''}, durante la vigencia del contrato. Funciones: ${data.funciones}.`);
+  _p(state, `EL TRABAJADOR se obliga a prestar sus servicios como ${data.puesto}${data.departamento ? ' en el área de '+data.departamento : ''}, durante la vigencia del contrato. Funciones: ${data.funciones}.`);
 
   _h(state, 3, 'Salario');
-  _p(state, `EL PATRON pagara un salario ${data.periodoSalario} de $${Number(data.salario).toFixed(2)} M.N. (${montoEnLetras(data.salario)}) mediante ${data.formaPago}${data.diasPago ? ', los días '+data.diasPago : ''}.`);
+  _p(state, `EL PATRÓN pagará un salario ${data.periodoSalario} de $${Number(data.salario).toFixed(2)} M.N. (${montoEnLetras(data.salario)}) mediante ${data.formaPago}${data.diasPago ? ', los días '+data.diasPago : ''}.`);
 
   _h(state, 4, 'Lugar y Jornada');
-  _p(state, `EL TRABAJADOR prestara servicios en ${data.domicilioSucursal || data.domicilioFiscal}. Jornada de ${data.horaInicio} a ${data.horaFin} horas, con descanso de ${data.horaDescansoInicio} a ${data.horaDescansoFin} horas, días ${data.diasSemana.join(', ')}.`);
+  _p(state, `EL TRABAJADOR prestará servicios en ${data.domicilioSucursal || data.domicilioFiscal}. Jornada de ${data.horaInicio} a ${data.horaFin} horas, con descanso de ${data.horaDescansoInicio} a ${data.horaDescansoFin} horas, días ${data.diasSemana.join(', ')}.`);
 
   _h(state, 5, 'Descanso Semanal');
-  _p(state, `Un día de descanso semanal, preferentemente el ${data.diaDescanso}, con salario integro (Art. 69 LFT).`);
+  _p(state, `Un día de descanso semanal, preferentemente el ${data.diaDescanso}, con salario íntegro (Art. 69 LFT).`);
 
   _clausulasComunes(state, data, 6);
   _firmas(state, data);
-  await _cerrarContrato(state, data, 'contrato_determinado', `contrato-determinado-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`);
+  return await _cerrarContrato(state, data, 'contrato_determinado', `contrato-determinado-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`, opts);
 }
 
 // ── Generador 3: Por Obra ────────────────────────────────────────────────────
-async function generateContratoObra(data) {
+async function generateContratoObra(data, opts = {}) {
   const state = _initContratoDoc(
     'CONTRATO INDIVIDUAL DE TRABAJO POR OBRA O SERVICIO DETERMINADO',
     'Artículo 36 — Ley Federal del Trabajo 2026', data);
 
   _h(state, 1, 'Objeto y Duración (Art. 36 LFT)');
-  _p(state, `El presente contrato se celebra para la realización de la obra o servicio denominado: "${data.nombreProyecto || '[NOMBRE DEL PROYECTO]'}". La relación laboral inicia el ${npDate(data.fechaIngreso+'T00:00:00')} y concluye automaticamente al término de la obra, con fecha estimada el ${data.fechaFinProyecto ? npDate(data.fechaFinProyecto+'T00:00:00') : '[FECHA ESTIMADA]'}, sin responsabilidad para EL PATRON.`);
-  _recuadro(state, 'Este tipo de contrato aplica unicamente cuando la naturaleza del trabajo consiste en una obra o proyecto con inicio y fin determinados. Al término del proyecto se generan prestaciones proporcionales (vacaciones, aguinaldo, prima vacacional). Art. 36 LFT.', 'warn');
+  _p(state, `El presente contrato se celebra para la realización de la obra o servicio denominado: "${data.nombreProyecto || '[NOMBRE DEL PROYECTO]'}". La relación laboral inicia el ${npDate(data.fechaIngreso+'T00:00:00')} y concluye automáticamente al término de la obra, con fecha estimada el ${data.fechaFinProyecto ? npDate(data.fechaFinProyecto+'T00:00:00') : '[FECHA ESTIMADA]'}, sin responsabilidad para EL PATRÓN.`);
+  _recuadro(state, 'Este tipo de contrato aplica únicamente cuando la naturaleza del trabajo consiste en una obra o proyecto con inicio y fin determinados. Al término del proyecto se generan prestaciones proporcionales (vacaciones, aguinaldo, prima vacacional). Art. 36 LFT.', 'warn');
 
   _h(state, 2, 'Funciones Especificas del Proyecto');
-  _p(state, `EL TRABAJADOR desempenara el cargo de ${data.puesto} participando exclusivamente en el proyecto descrito. Funciones: ${data.funciones}.`);
+  _p(state, `EL TRABAJADOR desempeñará el cargo de ${data.puesto} participando exclusivamente en el proyecto descrito. Funciones: ${data.funciones}.`);
 
   _h(state, 3, 'Salario');
   _p(state, `Salario ${data.periodoSalario} de $${Number(data.salario).toFixed(2)} M.N. (${montoEnLetras(data.salario)}) mediante ${data.formaPago}${data.diasPago ? ', días '+data.diasPago : ''}.`);
 
   _h(state, 4, 'Lugar de Prestación del Servicio');
-  _p(state, `EL TRABAJADOR prestara servicios en el lugar de ejecución de la obra, inicialmente en ${data.domicilioSucursal || data.domicilioFiscal}, o en la ubicación que requieran los trabajos, previo aviso de EL PATRON.`);
+  _p(state, `EL TRABAJADOR prestará servicios en el lugar de ejecución de la obra, inicialmente en ${data.domicilioSucursal || data.domicilioFiscal}, o en la ubicación que requieran los trabajos, previo aviso de EL PATRÓN.`);
 
   _h(state, 5, 'Jornada de Trabajo');
   _p(state, `Jornada de ${data.horaInicio} a ${data.horaFin} horas, descanso de ${data.horaDescansoInicio} a ${data.horaDescansoFin}, días ${data.diasSemana.join(', ')}.`);
 
   _h(state, 6, 'Descanso Semanal');
-  _p(state, `Un día de descanso semanal, preferentemente el ${data.diaDescanso}, con salario integro (Art. 69 LFT).`);
+  _p(state, `Un día de descanso semanal, preferentemente el ${data.diaDescanso}, con salario íntegro (Art. 69 LFT).`);
 
   _clausulasComunes(state, data, 7);
   _firmas(state, data);
-  await _cerrarContrato(state, data, 'contrato_obra', `contrato-obra-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`);
+  return await _cerrarContrato(state, data, 'contrato_obra', `contrato-obra-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`, opts);
 }
 
 // ── Generador 4: Por Temporada ───────────────────────────────────────────────
@@ -1016,72 +1059,101 @@ async function generateContratoObra(data) {
 // la inasistencia prolongada se rige por las reglas ordinarias de rescisión
 // (Art. 47 fracc. X LFT — más de tres faltas en 30 días —, con su propio aviso
 // y sujeta al plazo de prescripción del Art. 517 fracc. I LFT).
-async function generateContratoTemporada(data) {
+async function generateContratoTemporada(data, opts = {}) {
+  // Las temporadas son el objeto mismo de este contrato: son las que fijan
+  // cuándo se presta el servicio y cuándo queda suspendida la relación
+  // (Arts. 42 fracc. VIII y 43 fracc. V LFT). Imprimir en su lugar un
+  // "[DEFINIR LAS TEMPORADAS…]" mete una instrucción para el capturista
+  // dentro del documento que firma el trabajador. Se falla, como ya hacen
+  // _exigirCiudad y _exigirJornadaCapturada.
+  if (!Array.isArray(data.temporadas) || !data.temporadas.some(t => t && t.nombre && t.inicio && t.fin)) {
+    throw new Error(
+      'Falta capturar las temporadas de este trabajador, con nombre, fecha de ' +
+      'inicio y fecha de fin. Son el objeto del contrato por temporada: fijan ' +
+      'cuándo se presta el servicio y desde cuándo queda suspendida la relación ' +
+      '(Arts. 42 fracción VIII y 43 fracción V LFT). Captúralas en la ficha del ' +
+      'trabajador antes de generar el contrato.'
+    );
+  }
+
   const state = _initContratoDoc(
     'CONTRATO INDIVIDUAL DE TRABAJO POR TEMPORADA',
     'Artículos 35, 42 fracción VIII y 43 fracción V — Ley Federal del Trabajo 2026', data);
 
   _h(state, 1, 'Duración y Carácter Discontinuo (Art. 35, 42 fracc. VIII y 43 fracc. V LFT)');
   _p(state, `El presente contrato es por TIEMPO INDETERMINADO con prestación de servicios DISCONTINUA, en términos del artículo 35 de la Ley Federal del Trabajo. Concluida cada temporada, la relación de trabajo queda SUSPENDIDA —no rescindida— en términos del artículo 42, fracción VIII, y 43, fracción V, de la Ley Federal del Trabajo, desde la fecha de conclusión de la temporada hasta el inicio de la siguiente. Temporadas pactadas:`);
-  if (data.temporadas?.length) {
-    _table(state,
-      [['Temporada','Fecha Inicio','Fecha Fin']],
-      data.temporadas.map(t => [t.nombre||'', t.inicio ? npDate(t.inicio+'T00:00:00') : '', t.fin ? npDate(t.fin+'T00:00:00') : ''])
-    );
-  } else {
-    _recuadro(state, '[DEFINIR LAS TEMPORADAS CON NOMBRE, FECHA INICIO Y FECHA FIN]', 'warn');
-  }
+  _table(state,
+    [['Temporada','Fecha Inicio','Fecha Fin']],
+    data.temporadas.map(t => [t.nombre||'', t.inicio ? npDate(t.inicio+'T00:00:00') : '', t.fin ? npDate(t.fin+'T00:00:00') : ''])
+  );
   _recuadro(state, CLAUSULAS.temporadaSuspension, 'warn');
 
   _h(state, 2, 'Objeto — Servicio a Prestar');
-  _p(state, `Durante cada temporada EL TRABAJADOR se desempenara como ${data.puesto}${data.departamento ? ' en el area de '+data.departamento : ''}. Funciones: ${data.funciones}.`);
+  _p(state, `Durante cada temporada EL TRABAJADOR se desempeñará como ${data.puesto}${data.departamento ? ' en el área de '+data.departamento : ''}. Funciones: ${data.funciones}.`);
 
   _h(state, 3, 'Salario');
-  _p(state, `Salario ${data.periodoSalario} de $${Number(data.salario).toFixed(2)} M.N. (${montoEnLetras(data.salario)}) mediante ${data.formaPago}, pagadero unicamente durante temporada activa. Las prestaciones se calculan proporcionalmente al tiempo efectivamente laborado en cada ejercicio anual.`);
+  _p(state, `Salario ${data.periodoSalario} de $${Number(data.salario).toFixed(2)} M.N. (${montoEnLetras(data.salario)}) mediante ${data.formaPago}, pagadero únicamente durante temporada activa. Las prestaciones se calculan proporcionalmente al tiempo efectivamente laborado en cada ejercicio anual.`);
 
   _h(state, 4, 'Lugar de Prestación de Servicios (Art. 25 fracc. IV LFT)');
-  _p(state, `EL TRABAJADOR prestara servicios en ${data.domicilioSucursal || data.domicilioFiscal}. Si una temporada especifica requiere prestar el servicio en una ubicación distinta, EL PATRON lo notificara al convocar dicha temporada (Art. 25 fracc. IV LFT) y cubrira los gastos de traslado que se originen.`);
+  _p(state, `EL TRABAJADOR prestará servicios en ${data.domicilioSucursal || data.domicilioFiscal}. Si una temporada específica requiere prestar el servicio en una ubicación distinta, EL PATRÓN lo notificará al convocar dicha temporada (Art. 25 fracc. IV LFT) y cubrirá los gastos de traslado que se originen.`);
 
   _h(state, 5, 'Jornada de Trabajo');
   _p(state, `Durante la temporada activa, jornada de ${data.horaInicio} a ${data.horaFin} horas, descanso de ${data.horaDescansoInicio} a ${data.horaDescansoFin}, días ${data.diasSemana.join(', ')}.`);
 
   _h(state, 6, 'Descanso y Prestaciones Proporcionales');
-  _p(state, `Un día de descanso semanal, preferentemente el ${data.diaDescanso}. Todas las prestaciones (vacaciones, prima vacacional, aguinaldo, prima de antiguedad) se calculan proporcional al tiempo efectivamente laborado en cada año de calendario (Arts. 76, 80, 87 y 162 LFT).`);
+  _p(state, `Un día de descanso semanal, preferentemente el ${data.diaDescanso}. Todas las prestaciones (vacaciones, prima vacacional, aguinaldo, prima de antigüedad) se calculan proporcional al tiempo efectivamente laborado en cada año de calendario (Arts. 76, 80, 87 y 162 LFT).`);
 
   _clausulasComunes(state, data, 7);
   _firmas(state, data);
-  await _cerrarContrato(state, data, 'contrato_temporada', `contrato-temporada-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`);
+  return await _cerrarContrato(state, data, 'contrato_temporada', `contrato-temporada-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`, opts);
 }
 
 // ── Generador 5: Por Comisión ────────────────────────────────────────────────
-async function generateContratoComision(data) {
+async function generateContratoComision(data, opts = {}) {
+  // La tabla de comisiones ES el salario de este trabajador. Un contrato que
+  // en su lugar imprime "[DEFINIR RANGOS Y COMISIONES APLICABLES]" deja sin
+  // señalar la forma y el monto del salario, que el Art. 25 fracc. VI LFT
+  // exige que el contrato contenga, y además pone a la vista del trabajador
+  // una instrucción de captura.
+  if (!Array.isArray(data.tablaComisiones) || !data.tablaComisiones.some(c => c && c.rango && c.comision)) {
+    throw new Error(
+      'Falta capturar la tabla de comisiones (rango o condición, y comisión ' +
+      'aplicable). Para un comisionista esa tabla es la forma y el monto del ' +
+      'salario, que el Art. 25 fracción VI LFT exige que el contrato señale. ' +
+      'Captúrala en la ficha del trabajador antes de generar el contrato.'
+    );
+  }
+  if (!String(data.zonaAsignada || '').trim()) {
+    throw new Error(
+      'Falta la zona asignada al comisionista. Es el lugar donde debe prestarse ' +
+      'el trabajo (Art. 25 fracción IV LFT) y delimita sobre qué operaciones se ' +
+      'devenga la comisión.'
+    );
+  }
+
   const state = _initContratoDoc(
     'CONTRATO INDIVIDUAL DE TRABAJO PARA TRABAJADOR COMISIONISTA',
     'Artículos 285-289 — Ley Federal del Trabajo 2026', data);
 
   _h(state, 1, 'Duración (Art. 285 LFT)');
-  _p(state, `El presente contrato se celebra por TIEMPO INDETERMINADO entre ${data.razonSocial} (EL PATRON) y el C. ${data.nombre} (EL TRABAJADOR COMISIONISTA), con inicio el ${npDate(data.fechaIngreso+'T00:00:00')}.`);
+  _p(state, `El presente contrato se celebra por TIEMPO INDETERMINADO entre ${data.razonSocial} (EL PATRÓN) y el C. ${data.nombre} (EL TRABAJADOR COMISIONISTA), con inicio el ${npDate(data.fechaIngreso+'T00:00:00')}.`);
 
   // El art. 39-A sólo admite 30 días como regla general y 180 exclusivamente
   // para dirección, gerencia y labores técnicas o profesionales especializadas.
   // 60 días no es un valor previsto por la ley: pactarlo excede el tope y el
   // excedente es nulo, de modo que la terminación en ese lapso es despido.
   _h(state, 2, `Periodo de Prueba — ${data.tipoPruebaDias} días (Art. 39-A LFT)`);
-  _p(state, `Se establece un periodo de prueba de ${data.tipoPruebaDias} días naturales para evaluar el desempeno en ventas, la zona de trabajo y el cumplimiento de objetivos comerciales. Al concluir el periodo sin notificación en contrario, el contrato queda ratificado de pleno derecho.`);
+  _p(state, `Se establece un periodo de prueba de ${data.tipoPruebaDias} días naturales para evaluar el desempeño en ventas, la zona de trabajo y el cumplimiento de objetivos comerciales. Al concluir el periodo sin notificación en contrario, el contrato queda ratificado de pleno derecho.`);
 
   _h(state, 3, 'Objeto, Zona y Actividades');
-  _p(state, `EL TRABAJADOR desempenara el cargo de ${data.puesto} con cobertura en: ${data.zonaAsignada || '[ZONA ASIGNADA]'}. Actividades principales: ${data.funciones}.`);
+  _p(state, `EL TRABAJADOR desempeñará el cargo de ${data.puesto} con cobertura en: ${data.zonaAsignada}. Actividades principales: ${data.funciones}.`);
 
   _h(state, 4, 'Remuneración por Comisión (Art. 289 LFT)');
   _p(state, `La remuneración se integra por comisiones sobre ventas o servicios concretados, conforme a la siguiente tabla:`);
-  if (data.tablaComisiones?.length) {
-    _table(state,
-      [['Rango / Condición','Comisión Aplicable']],
-      data.tablaComisiones.map(c => [c.rango||'', c.comision||''])
-    );
-  } else {
-    _recuadro(state, '[DEFINIR RANGOS Y COMISIONES APLICABLES]', 'warn');
-  }
+  _table(state,
+    [['Rango / Condición','Comisión Aplicable']],
+    data.tablaComisiones.map(c => [c.rango||'', c.comision||''])
+  );
   // El "promedio de los últimos 30 días" no es la regla del salario variable:
   // la Ley del Seguro Social la fija en el bimestre inmediato anterior, con
   // avisos de modificación en meses determinados. Cotizar sobre un promedio
@@ -1090,10 +1162,15 @@ async function generateContratoComision(data) {
   _p(state, _sustituir(CLAUSULAS.comisionSDI, { SALARIO: Number(data.salario).toFixed(2) }));
 
   _h(state, 5, 'Jornada Autoadministrada y Presentación en Oficina');
-  _p(state, `Dada la naturaleza de la actividad, la jornada es autoadministrada dentro del horario de ${data.horaInicio} a ${data.horaFin} horas. EL TRABAJADOR se presentara en instalaciones de EL PATRON los días ${(data.diasPresentacion||['[DÍAS]']).join(', ')} en el horario ${data.horarioPresentacion || '[HORARIO DE PRESENTACIÓN]'}.`);
+  _p(state, `Dada la naturaleza de la actividad, la jornada es autoadministrada dentro del horario de ${data.horaInicio} a ${data.horaFin} horas. EL TRABAJADOR se presentará en instalaciones de EL PATRÓN los días ${(data.diasPresentacion||['[DÍAS]']).join(', ')} en el horario ${data.horarioPresentacion || '[HORARIO DE PRESENTACIÓN]'}.`);
 
   _h(state, 6, 'Descanso Semanal');
-  _p(state, `Un día de descanso semanal, preferentemente el ${data.diaDescanso}, con salario mínimo integro (Arts. 69 y 289 LFT).`);
+  // Decía "con salario mínimo íntegro", que para un comisionista se lee como
+  // que en su día de descanso sólo cobra el mínimo. El Art. 289 dispone lo
+  // contrario: el salario de los días de descanso, vacaciones y festivos se
+  // determina con el PROMEDIO de las comisiones del último año o del tiempo
+  // trabajado si fue menor.
+  _p(state, `EL TRABAJADOR disfrutará de un día de descanso semanal con goce de salario, preferentemente el ${data.diaDescanso} (Art. 69 LFT). Para determinar el salario de los días de descanso, de las vacaciones y de los días festivos se tomará como base el PROMEDIO de las comisiones percibidas en el último año, o el promedio del total de las percibidas si el trabajador no cumple un año de servicios, en términos del artículo 289 de la Ley Federal del Trabajo.`);
 
   _clausulasComunes(state, data, 7);
   _firmas(state, data);
@@ -1115,125 +1192,46 @@ async function generateContratoComision(data) {
     ['RFC',                   data.rfc],
     ['CURP',                  data.curp],
     ['NSS',                   data.nss],
-    ['Edad',                  data.edad ? data.edad + ' anos' : ''],
+    ['Edad',                  data.edad ? data.edad + ' años' : ''],
     ['Estado civil',          data.estadoCivil],
     ['Nacionalidad',          data.nacionalidad],
     ['Domicilio',             data.domicilio],
-    [data.tipoIdentificacion || 'Identificacion', data.numIdentificacion],
+    [data.tipoIdentificacion || 'Identificación', data.numIdentificacion],
   ]);
 
-  await _cerrarContrato(state, data, 'contrato_comision', `contrato-comisión-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`);
+  return await _cerrarContrato(state, data, 'contrato_comision', `contrato-comisión-${data.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`, opts);
 }
 
-// ─── CONTRATO INDIVIDUAL DE TRABAJO (legado — mantener compatibilidad) ────────
+// ─── CONTRATO INDIVIDUAL DE TRABAJO — versión legada, retirada ───────────
 /**
- * @param {Object} empresa  { nombre, rfc, representante, domicilio, ciudad }
- * @param {Object} trab     { nombre, rfc, curp, nss, puesto, departamento, fecha_ingreso, salario_mensual, tipo_contrato, smg_zone }
+ * @deprecated Eliminada. Imprimía diez cláusulas contra las veinte de
+ * generateContrato() y omitía contenido que el Art. 25 LFT exige que el
+ * contrato contenga — señaladamente la designación de beneficiarios de la
+ * fracción X —, además de las cláusulas de confidencialidad y secreto
+ * industrial, propiedad intelectual e invenciones (Art. 163 LFT),
+ * reconocimiento de antigüedad (Art. 158), trabajadores menores (Arts. 22-23),
+ * autoridad competente (Art. 700) y supletoriedad.
+ *
+ * También afirmaba un derecho general a la desconexión digital "conforme a la
+ * reforma a la LFT 2026", sin citar artículo: el que sí está en la Ley es el
+ * 330-E fracción VI y opera sólo para teletrabajo (ver la cláusula QUINTA del
+ * anexo de teletrabajo en pdfs_compliance.js).
+ *
+ * El problema no era la calidad del texto sino que convivía con el bueno: el
+ * alta de trabajador y el kit de defensa emitían éste, y el tab Contratos el
+ * otro, de modo que el mismo trabajador tenía dos contratos distintos según
+ * qué botón se hubiera pulsado. No se conserva un alias funcional a propósito,
+ * por la misma razón que generateAvisoRecision(): seguir emitiendo aquel PDF
+ * es peor que fallar.
  */
-function generateContratoPDF(empresa, trab, sucursal = null, opts = {}) {
-  empresa = resolveUbicacion(empresa, sucursal);
-  const { jsPDF } = window.jspdf;
-  const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'letter' });
-  _registrarFuenteRoboto(doc);
-  const ml = 22, mr = 22;
-  const pw = doc.internal.pageSize.getWidth();
-  const ph = doc.internal.pageSize.getHeight();
-  const tw = pw - ml - mr;
-  const folio = `CONT-${Date.now().toString().slice(-7)}`;
-
-  const tipoLabel = { indefinido:'Tiempo Indeterminado', determinado:'Tiempo Determinado', obra:'Obra o Servicio Determinado', temporada:'Temporada' }[trab.tipo_contrato] || 'Tiempo Indeterminado';
-  let y = pdfHeader(doc, `CONTRATO INDIVIDUAL DE TRABAJO`, `Por ${tipoLabel} — Ley Federal del Trabajo 2026`, ml, mr);
-
-  // Ciudad y fecha
-  doc.setFont('Roboto','normal'); doc.setFontSize(10); doc.setTextColor(60,60,60);
-  doc.text(`${empresa.ciudad}, a ${npDate(new Date())}`, pw - mr, y, { align:'right' }); y += 14;
-
-  function parrafo(titulo, texto, indent = true) {
-    doc.setFont('Roboto','bold'); doc.setFontSize(9.5); doc.setTextColor(20,20,20);
-    doc.text(titulo, ml, y); y += 5;
-    doc.setFont('Roboto','normal'); doc.setFontSize(9.5); doc.setTextColor(40,40,40);
-    const lines = doc.splitTextToSize(texto, tw - (indent ? 4 : 0));
-    doc.text(lines, ml + (indent ? 2 : 0), y);
-    y += lines.length * 5.2 + 6;
-    if (y > ph - 30) { doc.addPage(); y = 25; }
-  }
-
-  parrafo('PARTES CONTRATANTES:', `El presente contrato se celebra entre ${empresa.nombre}, con RFC ${empresa.rfc || 'N/A'}${empresa.representante ? ', representada por ' + empresa.representante : ''}, con domicilio en ${empresa.domicilio || empresa.ciudad}, en adelante denominado "EL PATRON"; y el C. ${trab.nombre}, con RFC ${trab.rfc || 'N/A'}, CURP ${trab.curp || 'N/A'}, NSS ${trab.nss || 'N/A'}, en adelante "EL TRABAJADOR".`);
-
-  parrafo('PRIMERA. — SERVICIO A PRESTAR:', `EL TRABAJADOR se obliga a prestar sus servicios personales y subordinados como ${trab.puesto || 'empleado(a)'}${trab.departamento ? ' en el area de ' + trab.departamento : ''}, desarrollando todas las funciones inherentes a dicho puesto conforme a las instrucciones del PATRON y su Reglamento Interior de Trabajo.`);
-
-  parrafo('SEGUNDA. — DURACIÓN:', trab.tipo_contrato === 'indefinido'
-    ? `El presente contrato es por TIEMPO INDETERMINADO, a partir del ${npDate(trab.fecha_ingreso)}, con vigencia indefinida, pudiendo concluir por las causas previstas en los artículos 46 a 53 de la Ley Federal del Trabajo.`
-    : `El presente contrato es por ${tipoLabel}, con inicio el ${npDate(trab.fecha_ingreso)}, conforme al artículo 37 de la Ley Federal del Trabajo.`);
-
-  // Art. 59 LFT fija el máximo semanal (el 61 es la jornada diaria) y el 66, tras
-  // la reforma DOF 01-05-2026, es el que ordena pagar el tiempo extraordinario
-  // con un cien por ciento más; el antiguo párrafo segundo del 67 fue derogado.
-  const _anioC   = new Date().getFullYear();
-  const _jorLeg  = { horaInicio: trab.hora_inicio, horaFin: trab.hora_fin,
-                     horaDescansoInicio: trab.hora_descanso_inicio,
-                     horaDescansoFin: trab.hora_descanso_fin,
-                     diasSemana: trab.dias_semana };
-  const _hrsLeg  = horasSemanalesPactadas(_jorLeg);
-  const _maxLeg  = jornadaMaximaVigente(_anioC);
-  parrafo('TERCERA. — JORNADA DE TRABAJO:', `${_hrsLeg !== null ? `La jornada ordinaria pactada es de ${_hrsLeg} horas semanales, sin exceder` : 'La jornada ordinaria de trabajo no excedera'} el máximo legal de ${_maxLeg} horas semanales aplicable en ${_anioC}, conforme al artículo 59 de la Ley Federal del Trabajo y al régimen de transición previsto en la reforma publicada en el Diario Oficial de la Federacion el 1 de mayo de 2026. El PATRON podrá autorizar tiempo extraordinario, que se abonara con un cien por ciento mas de lo fijado para las horas ordinarias (Art. 66 LFT), sin exceder de ${horasExtraMaxVigente(_anioC)} horas a la semana en ${_anioC}.`);
-
-  parrafo('CUARTA. — LUGAR DE TRABAJO:', _textoLugarTrabajo(empresa.domicilio || empresa.ciudad));
-
-  const _perSal   = trab.periodo_salario || 'mensual';
-  const _perAdj   = _perSal === 'quincenal' ? 'quincenal' : _perSal === 'semanal' ? 'semanal' : 'mensual';
-  const _perFrec  = _perSal === 'quincenal' ? 'de forma quincenal' : _perSal === 'semanal' ? 'de forma semanal' : 'de forma mensual';
-  const _salDiarioC = (typeof calcSalarioDiario === 'function' ? calcSalarioDiario(trab.salario_mensual, _perSal) : trab.salario_mensual / 30);
-  const _formaPagoC = (trab.forma_pago === 'efectivo') ? 'en efectivo' : 'mediante deposito bancario';
-  parrafo('QUINTA. — SALARIO:', `EL TRABAJADOR percibirá un salario ${_perAdj} de $${trab.salario_mensual.toFixed(2)} M.N. (${montoEnLetras(trab.salario_mensual)}), equivalente a un salario diario de $${_salDiarioC.toFixed(2)} M.N. (Art. 89 LFT), que será pagado ${_perFrec} ${_formaPagoC}, conforme a los artículos 82, 88 y 89 de la Ley Federal del Trabajo.`);
-
-  const prG = prestacionesEmpresa(empresa);
-  parrafo('SEXTA. — PRESTACIONES DE LEY:', `EL TRABAJADOR tendrá derecho a: a) Vacaciones conforme al Art. 76 LFT${prG.vacDiasExtra > 0 ? ` mas ${prG.vacDiasExtra} día(s) adicionales otorgados por EL PATRON` : ''}; b) Prima vacacional del ${(prG.primaVacPct*100).toFixed(0)}% (Art. 80 LFT${prG.primaVacPct > 0.25 ? ', superior al mínimo de ley' : ''}); c) Aguinaldo de ${prG.aguinaldoDias} días de salario (Art. 87 LFT${prG.aguinaldoDias > 15 ? ', superior al mínimo de ley' : ''}); d) Seguridad social (IMSS); e) INFONAVIT conforme a la Ley; f) Prima de antiguedad (Art. 162 LFT).`);
-
-  // Prestaciones adicionales (solo si aplican)
-  const adicG = [];
-  if (trab.fondo_ahorro_activo || prG.fondoAhorro.activo) {
-    const pctT = trab.fondo_ahorro_activo ? parseFloat(trab.fondo_ahorro_pct || 0.13) : prG.fondoAhorro.pctTrabajador;
-    const pctP = trab.fondo_ahorro_activo ? parseFloat(trab.fondo_ahorro_pct || 0.13) : prG.fondoAhorro.pctPatron;
-    adicG.push(`Fondo de ahorro con aportación del ${(pctT*100).toFixed(1)}% a cargo de EL TRABAJADOR y ${(pctP*100).toFixed(1)}% a cargo de EL PATRON (Art. 110 fr. IV LFT)`);
-  }
-  if (parseFloat(trab.vales_despensa || 0) > 0) {
-    adicG.push(`Vales de despensa por $${parseFloat(trab.vales_despensa).toFixed(2)} M.N. por periodo de pago`);
-  } else if (prG.vales.activo && prG.vales.valor > 0) {
-    adicG.push(prG.vales.tipo === 'pct'
-      ? `Vales de despensa equivalentes al ${(prG.vales.valor*100).toFixed(1)}% del salario del periodo`
-      : `Vales de despensa por $${Number(prG.vales.valor).toFixed(2)} M.N. por periodo de pago`);
-  }
-  if (prG.primaDomPct > 0.25) adicG.push(`Prima dominical del ${(prG.primaDomPct*100).toFixed(0)}% (Art. 71 LFT, superior al mínimo)`);
-  if (prG.factorHE > 2)       adicG.push(`Pago de horas extraordinarias a ${prG.factorHE} veces el salario por hora (Arts. 67-68 LFT, superior al mínimo)`);
-  if (prG.festivos.length > 0) {
-    adicG.push(`Días de descanso adicionales con goce de sueldo: ${prG.festivos.map(f => `${f.valor}${f.descripcion ? ' (' + f.descripcion + ')' : ''}`).join('; ')}`);
-  }
-  if (adicG.length > 0) {
-    parrafo('SEXTA BIS. — PRESTACIONES ADICIONALES:', `Además de las prestaciones de ley, EL PATRON otorga: ${adicG.map((a,i) => String.fromCharCode(97+i) + ') ' + a).join('; ')}. Estas prestaciones no podrán ser inferiores a los mínimos de la Ley Federal del Trabajo.`);
-  }
-
-  parrafo('SEPTIMA. — OBLIGACIONES DEL TRABAJADOR:', `EL TRABAJADOR se obliga a: cumplir las disposiciones del Reglamento Interior de Trabajo; desempenar el servicio con la intensidad, cuidado y esmero apropiados; observar buenas costumbres; guardar los secretos técnicos y comerciales de EL PATRON; y acatar las medidas preventivas de seguridad e higiene (Art. 134 LFT).`);
-
-  parrafo('OCTAVA. — CAUSAS DE RESCISIÓN:', `Cualquiera de las partes podrá rescindir el contrato sin responsabilidad por las causas establecidas en los artículos 47 y 51 de la Ley Federal del Trabajo respectivamente. EL PATRON realizara la rescisión conforme al procedimiento del artículo 47 de la LFT.`);
-
-  parrafo('NOVENA. — DERECHO A LA DESCONEXION DIGITAL:', `Conforme a la reforma a la LFT 2026, EL TRABAJADOR tiene derecho a no atender mensajes, llamadas o correos electronicos fuera de su jornada laboral, en vacaciones o durante licencias, salvo caso de urgencia debidamente justificada.`);
-
-  parrafo('DECIMA. — DISPOSICIÓN GENERAL:', `En todo lo no previsto en el presente contrato se estará a lo dispuesto por la Ley Federal del Trabajo vigente y demas ordenamientos aplicables. Ambas partes declaran leer, entender y aceptar el contenido de este contrato.`);
-
-  // Firmas
-  if (y + 60 > ph - 20) { doc.addPage(); y = 25; }
-  y += 6;
-  pdfSignatures(doc,
-    `${empresa.nombre}${empresa.representante ? '\n' + empresa.representante : ''}`,
-    `${trab.nombre}\n${trab.puesto || ''}`,
-    y, ml, mr);
-
-  _footerFolio(doc, ml, mr, folio, empresa.nombre);
-
-  if (opts.asBlob) return doc.output('blob');
-  doc.save(`contrato-${trab.nombre.replace(/\s+/g,'-').toLowerCase()}.pdf`);
-  return doc;
+function generateContratoPDF() {
+  throw new Error(
+    'El generador de contrato anterior fue retirado porque omitía la designación ' +
+    'de beneficiarios que exige el Art. 25 fracción X LFT y otras nueve cláusulas ' +
+    'que sí trae el contrato vigente. Usa generateContrato(trabajadorId, ' +
+    'tipoContrato), que emite los cinco tipos de contrato con el clausulado ' +
+    'completo.'
+  );
 }
 
 // ─── CARTA DE RENUNCIA ────────────────────────────────────────────────────────
@@ -1283,7 +1281,7 @@ function generateCartaRenuncia(empresa, trab, sucursal = null) {
   doc.text('P  R  E  S  E  N  T  E', ml, y); y += 12;
 
   doc.setFont('Roboto','normal'); doc.setFontSize(10); doc.setTextColor(40,40,40);
-  const p1 = `Por medio del presente escrito, yo ${trab.nombre}, con RFC ${trab.rfc || 'N/A'} y CURP ${trab.curp || 'N/A'}, quien he prestado mis servicios como ${trab.puesto || 'empleado(a)'}${trab.departamento ? ' en el departamento de ' + trab.departamento : ''} en su empresa desde el ${npDate(trab.fecha_ingreso)}, me permito comunicarle mi decisión de presentar RENUNCIA VOLUNTARIA e irrevocable al cargo que venia desempenando, con efectos a partir del día ${npDate(trab.fecha_baja)}.`;
+  const p1 = `Por medio del presente escrito, yo ${trab.nombre}, con RFC ${trab.rfc || 'N/A'} y CURP ${trab.curp || 'N/A'}, quien he prestado mis servicios como ${trab.puesto || 'empleado(a)'}${trab.departamento ? ' en el departamento de ' + trab.departamento : ''} en su empresa desde el ${npDate(trab.fecha_ingreso)}, me permito comunicarle mi decisión de presentar RENUNCIA VOLUNTARIA e irrevocable al cargo que venía desempeñando, con efectos a partir del día ${npDate(trab.fecha_baja)}.`;
   let l = doc.splitTextToSize(p1, tw); doc.text(l, ml, y); y += l.length * 5.5 + 8;
 
   const p3 = `Manifiesto que no tengo adeudo alguno pendiente con la empresa por ningún concepto, y agradezco sinceramente la oportunidad de haber formado parte de su organización. Quedo en espera del pago de las prestaciones proporcionales correspondientes conforme a la Ley.`;
@@ -1294,14 +1292,14 @@ function generateCartaRenuncia(empresa, trab, sucursal = null) {
   // cualquier texto impreso por el sistema de la empresa.
   if (y + 34 > ph - 20) { doc.addPage(); y = 25; }
   doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(50,50,50);
-  doc.text('Motivo de la separación (escribir de puno y letra):', ml, y); y += 8;
+  doc.text('Motivo de la separación (escribir de puño y letra):', ml, y); y += 8;
   doc.setDrawColor(190,190,190); doc.setLineWidth(0.3);
   for (let i = 0; i < 3; i++) { doc.line(ml, y, pw - mr, y); y += 8; }
   y += 4;
 
   doc.setFont('Roboto','normal'); doc.setFontSize(10); doc.setTextColor(40,40,40);
   doc.text('Sin otro particular, quedo de usted.', ml, y); y += 8;
-  doc.setFont('Roboto','italic'); doc.text('A t e n t a m e n t e,', ml, y); y += 18;
+  doc.setFont('Roboto','normal'); doc.text('A t e n t a m e n t e,', ml, y); y += 18;
 
   if (y + 40 > ph - 24) { doc.addPage(); y = 25; }
   doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
@@ -1316,13 +1314,13 @@ function generateCartaRenuncia(empresa, trab, sucursal = null) {
 
   // Recomendación — no obligatoria, pero fortalece el valor probatorio de
   // un documento cuya autenticidad se puede impugnar después.
-  const rec = 'Se recomienda firmar con huella digital y ante dos testigos identificados, y ratificar el finiquito correspondiente ante el Centro de Conciliacion competente (Art. 33 LFT) para dar mayor certeza jurídica a ambas partes.';
+  const rec = 'Se recomienda firmar con huella digital y ante dos testigos identificados, y ratificar el finiquito correspondiente ante el Centro de Conciliación competente (Art. 33 LFT) para dar mayor certeza jurídica a ambas partes.';
   if (y + 18 > ph - 20) { doc.addPage(); y = 25; }
   doc.setFillColor(248,248,252); doc.setDrawColor(210,210,215); doc.setLineWidth(0.3);
   const recLines = doc.splitTextToSize(rec, tw - 10);
   const recH = recLines.length * 4.4 + 8;
   doc.roundedRect(ml, y, tw, recH, 2, 2, 'FD');
-  doc.setFont('Roboto','italic'); doc.setFontSize(7.8); doc.setTextColor(90,90,90);
+  doc.setFont('Roboto','normal'); doc.setFontSize(7.8); doc.setTextColor(90,90,90);
   doc.text(recLines, ml + 5, y + 6);
   y += recH;
 
@@ -1427,8 +1425,38 @@ function _pieLegal(state, empresa) {
   _footerFolio(state.doc, state.ml, state.mr, state.folio, empresa.nombre);
 }
 
+/**
+ * Nombre de archivo del documento, en minúsculas y con guiones.
+ *
+ * La versión anterior era `${base}-${trab.nombre || ''.replace(...)}`: por
+ * precedencia de `||`, el `.replace()` se aplicaba a la cadena vacía y no al
+ * nombre, así que el nombre salía tal cual y los archivos se descargaban como
+ * "aviso-rescisión-art47-Juan Pérez García.pdf" — con espacios y mayúsculas.
+ */
+/**
+ * Antigüedad legible: "3 años y 5 meses". `result.frac` es la antigüedad en
+ * años con decimales, que sirve para calcular pero no para que el trabajador
+ * la compruebe contra sus propias fechas.
+ */
+function _antiguedadTexto(result) {
+  const anios = Math.max(0, Math.floor(result.completed || 0));
+  const meses = Math.max(0, Math.round(((result.frac || 0) - anios) * 12));
+  // Si el redondeo empuja a 12 meses, es un año más.
+  const a = meses === 12 ? anios + 1 : anios;
+  const m = meses === 12 ? 0 : meses;
+  const pa = `${a} ${a === 1 ? 'año' : 'años'}`;
+  const pm = `${m} ${m === 1 ? 'mes' : 'meses'}`;
+  if (a === 0) return pm;
+  if (m === 0) return pa;
+  return `${pa} y ${pm}`;
+}
+
 function _nombreArchivo(base, trab) {
-  return `${base}-${trab.nombre || ''.replace(/\s+/g,'-').toLowerCase()}.pdf`;
+  const quien = String(trab?.nombre || '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .toLowerCase();
+  return `${base}${quien ? '-' + quien : ''}.pdf`;
 }
 
 /** Salida uniforme: descarga o Blob, para que el Kit de defensa pueda empaquetar. */
@@ -1493,7 +1521,7 @@ function generateAvisoRescisionArt47(empresa, trab, datos = {}, sucursal = null,
   doc.setFont('Roboto','bold'); doc.setFontSize(10); doc.setTextColor(20,20,20);
   doc.text('P R E S E N T E', ml, state.y); state.y += 10;
 
-  _p(state, `Por medio del presente y con fundamento en el artículo 47, fracción ${fraccion}, de la Ley Federal del Trabajo, ${empresa.nombre} le comunica la RESCISIÓN DE LA RELACIÓN DE TRABAJO que nos vincula, SIN RESPONSABILIDAD PARA EL PATRON, con efectos a partir del ${npDate(fechaEfectos)}.`);
+  _p(state, `Por medio del presente y con fundamento en el artículo 47, fracción ${fraccion}, de la Ley Federal del Trabajo, ${empresa.nombre} le comunica la RESCISIÓN DE LA RELACIÓN DE TRABAJO que nos vincula, SIN RESPONSABILIDAD PARA EL PATRÓN, con efectos a partir del ${npDate(fechaEfectos)}.`);
 
   _gap(state, 2);
   _p(state, 'CAUSA O CAUSAS QUE MOTIVAN LA RESCISIÓN:', { bold: true, fontSize: 9 });
@@ -1503,7 +1531,7 @@ function generateAvisoRescisionArt47(empresa, trab, datos = {}, sucursal = null,
     _p(state, `Los hechos anteriores se acreditan con: ${datos.evidencia}`, { indent: 3 });
   }
 
-  _p(state, `Dichos hechos actualizan la hipotesis prevista en el artículo 47, fracción ${fraccion}, de la Ley Federal del Trabajo, consistente en: "${literal}"`);
+  _p(state, `Dichos hechos actualizan la hipótesis prevista en el artículo 47, fracción ${fraccion}, de la Ley Federal del Trabajo, consistente en: "${literal}"`);
 
   _p(state, `Quedan a su disposición, en el domicilio de la empresa, las cantidades que le correspondan por concepto de partes proporcionales de las prestaciones generadas hasta la fecha de la separación.`);
 
@@ -1517,7 +1545,7 @@ function generateAvisoRescisionArt47(empresa, trab, datos = {}, sucursal = null,
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(50,50,50);
   doc.text('ACUSE DE RECIBO', ml + 5, state.y + 7);
   doc.setFont('Roboto','normal'); doc.setFontSize(8.5); doc.setTextColor(40,40,40);
-  doc.text('Recibi original del presente aviso el día ____ de ______________ de ______',
+  doc.text('Recibí original del presente aviso el día ____ de ______________ de ______',
     ml + 5, state.y + 15);
   doc.text('a las ____:____ horas.', ml + 5, state.y + 21);
   doc.setDrawColor(150,150,150);
@@ -1534,7 +1562,7 @@ function generateAvisoRescisionArt47(empresa, trab, datos = {}, sucursal = null,
   doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
   doc.line(ml, state.y + 16, ml + 90, state.y + 16);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE LEGAL', ml, state.y + 20.5);
+  doc.text('EL PATRÓN / REPRESENTANTE LEGAL', ml, state.y + 20.5);
   doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
   doc.text(empresa.representante || empresa.nombre, ml, state.y + 25);
   state.y += 34;
@@ -1578,16 +1606,24 @@ function generateActaNegativaRecibirAviso(empresa, trab, datos = {}, sucursal = 
   );
 
   _p(state, 'HECHOS:', { bold: true, fontSize: 9 });
-  _p(state, `Encontrandose presente el C. ${trab.nombre}, quien se desempena como ${trab.puesto || ''}, se le hizo entrega material del AVISO DE RESCISIÓN DE LA RELACIÓN DE TRABAJO de esta misma fecha, fundado en el artículo 47, fracción ${datos.fraccion_art47 || '____'}, de la Ley Federal del Trabajo, dandole lectura integra a su contenido.`, { indent: 3 });
+  _p(state, `Encontrándose presente el C. ${trab.nombre}, quien se desempeña como ${trab.puesto || ''}, se le hizo entrega material del AVISO DE RESCISIÓN DE LA RELACIÓN DE TRABAJO de esta misma fecha, fundado en el artículo 47, fracción ${datos.fraccion_art47 || '____'}, de la Ley Federal del Trabajo, dándole lectura íntegra a su contenido.`, { indent: 3 });
 
-  _p(state, datos.narracion_negativa || 'Acto seguido, EL TRABAJADOR se NEGO a recibir el documento y a firmar el acuse correspondiente.', { indent: 3 });
+  _p(state, datos.narracion_negativa || 'Acto seguido, EL TRABAJADOR se NEGÓ a recibir el documento y a firmar el acuse correspondiente.', { indent: 3 });
 
   _p(state, 'MANIFESTACIÓN TEXTUAL DE EL TRABAJADOR:', { bold: true, fontSize: 9 });
-  _p(state, `Se concede el uso de la voz a EL TRABAJADOR, quien manifiesta textualmente: "${datos.manifestacion_trabajador || '[EL TRABAJADOR NO MANIFESTO NADA]'}"`, { indent: 3 });
+  // Sin manifestación no se imprime una cita vacía entre comillas ni un
+  // corchete de plantilla sin llenar: se hace constar el hecho en prosa. Esta
+  // acta se acompaña al escrito del art. 47 que se presenta ante el Tribunal,
+  // y un "[...]" ahí se lee como documento a medio redactar.
+  if (String(datos.manifestacion_trabajador || '').trim()) {
+    _p(state, `Se concede el uso de la voz a EL TRABAJADOR, quien manifiesta textualmente: "${datos.manifestacion_trabajador}"`, { indent: 3 });
+  } else {
+    _p(state, 'Se concede el uso de la voz a EL TRABAJADOR, quien no manifestó nada.', { indent: 3 });
+  }
 
-  _p(state, `Se hace constar que el ejemplar del aviso quedo a disposición de EL TRABAJADOR en el domicilio de la empresa, y que ${empresa.nombre} procedera a hacer del conocimiento del Tribunal Laboral competente la presente negativa, dentro de los cinco días habiles siguientes, proporcionando el último domicilio registrado de EL TRABAJADOR, en términos del artículo 47 de la Ley Federal del Trabajo.`);
+  _p(state, `Se hace constar que el ejemplar del aviso quedó a disposición de EL TRABAJADOR en el domicilio de la empresa, y que ${empresa.nombre} procederá a hacer del conocimiento del Tribunal Laboral competente la presente negativa, dentro de los cinco días hábiles siguientes, proporcionando el último domicilio registrado de EL TRABAJADOR, en términos del artículo 47 de la Ley Federal del Trabajo.`);
 
-  _p(state, `No habiendo mas hechos que hacer constar, se da por concluida la presente diligencia siendo las ${datos.hora_cierre || '____:____'} horas del día ${npDate(fecha)}, leyendose integramente la presente acta a los que en ella intervinieron, quienes manifiestan estar conformes con su contenido y firman al margen y al calce para constancia.`);
+  _p(state, `No habiendo más hechos que hacer constar, se da por concluida la presente diligencia siendo las ${datos.hora_cierre || '____:____'} horas del día ${npDate(fecha)}, leyéndose íntegramente la presente acta a los que en ella intervinieron, quienes manifiestan estar conformes con su contenido y firman al margen y al calce para constancia.`);
 
   _gap(state, 6);
   _checkY(state, 34);
@@ -1596,8 +1632,8 @@ function generateActaNegativaRecibirAviso(empresa, trab, datos = {}, sucursal = 
   doc.line(ml, state.y + 16, ml + colW, state.y + 16);
   doc.line(ml + colW + 12, state.y + 16, ml + colW + 12 + colW, state.y + 16);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE', ml, state.y + 20.5);
-  doc.text('EL TRABAJADOR (se nego a firmar)', ml + colW + 12, state.y + 20.5);
+  doc.text('EL PATRÓN / REPRESENTANTE', ml, state.y + 20.5);
+  doc.text('EL TRABAJADOR (se negó a firmar)', ml + colW + 12, state.y + 20.5);
   doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
   doc.text(empresa.representante || empresa.nombre, ml, state.y + 25);
   doc.text(trab.nombre || '', ml + colW + 12, state.y + 25);
@@ -1645,7 +1681,7 @@ function generateAvisoTribunalArt47(empresa, trab, datos = {}, sucursal = null, 
 
   _p(state, `${empresa.representante || '[REPRESENTANTE LEGAL]'}, en mi carácter de representante legal de ${empresa.nombre}, con Registro Federal de Contribuyentes ${empresa.rfc || '[RFC]'} y domicilio en ${empresa.domicilio || ''}, personalidad que acredito con ${datos.documento_personalidad || '[DOCUMENTO QUE ACREDITA LA PERSONALIDAD]'}, ante ese H. Tribunal comparezco y expongo:`);
 
-  _p(state, `Que por medio del presente escrito, y con fundamento en el artículo 47 de la Ley Federal del Trabajo, vengo a hacer del conocimiento de ese H. Tribunal la RESCISIÓN DE LA RELACIÓN DE TRABAJO que mi representada sostenia con el C. ${trab.nombre}, así como la NEGATIVA de dicho trabajador a recibir el aviso correspondiente, para los efectos legales a que haya lugar.`);
+  _p(state, `Que por medio del presente escrito, y con fundamento en el artículo 47 de la Ley Federal del Trabajo, vengo a hacer del conocimiento de ese H. Tribunal la RESCISIÓN DE LA RELACIÓN DE TRABAJO que mi representada sostenía con el C. ${trab.nombre}, así como la NEGATIVA de dicho trabajador a recibir el aviso correspondiente, para los efectos legales a que haya lugar.`);
 
   _p(state, 'DATOS DE LA RELACIÓN DE TRABAJO:', { bold: true, fontSize: 9 });
   _table(state, [['Concepto','Dato']], [
@@ -1659,7 +1695,7 @@ function generateAvisoTribunalArt47(empresa, trab, datos = {}, sucursal = null, 
     ['ÚLTIMO DOMICILIO REGISTRADO',     domTrab],
   ], { columnStyles: { 0:{ cellWidth:62, fontStyle:'bold' } } });
 
-  _p(state, `El último domicilio que mi representada tiene registrado del trabajador es el senalado en el cuadro que antecede, y se proporciona a fin de que ese H. Tribunal se sirva notificarle el aviso de rescisión en forma personal, conforme a lo dispuesto por el artículo 47 de la Ley Federal del Trabajo.`);
+  _p(state, `El último domicilio que mi representada tiene registrado del trabajador es el señalado en el cuadro que antecede, y se proporciona a fin de que ese H. Tribunal se sirva notificarle el aviso de rescisión en forma personal, conforme a lo dispuesto por el artículo 47 de la Ley Federal del Trabajo.`);
 
   _p(state, 'CAUSA DE LA RESCISIÓN:', { bold: true, fontSize: 9 });
   _p(state, datos.descripcion_circunstanciada || '[DESCRIPCIÓN CIRCUNSTANCIADA DE LOS HECHOS]', { indent: 3 });
@@ -1668,7 +1704,7 @@ function generateAvisoTribunalArt47(empresa, trab, datos = {}, sucursal = null, 
   _p(state, '1. Copia del aviso de rescisión de la relación de trabajo.\n2. Acta circunstanciada de negativa a recibir el aviso.\n3. Documento con el que se acredita la personalidad del suscrito.', { indent: 3 });
 
   _p(state, 'Por lo anteriormente expuesto, a ese H. Tribunal atentamente pido se sirva:', { bold: true, fontSize: 9 });
-  _p(state, `ÚNICO. Tener por presentado en tiempo y forma el aviso de rescisión a que se refiere el artículo 47 de la Ley Federal del Trabajo, y ordenar la notificación personal al trabajador en el domicilio senalado.`, { indent: 3 });
+  _p(state, `ÚNICO. Tener por presentado en tiempo y forma el aviso de rescisión a que se refiere el artículo 47 de la Ley Federal del Trabajo, y ordenar la notificación personal al trabajador en el domicilio señalado.`, { indent: 3 });
 
   _gap(state, 8);
   _p(state, 'PROTESTO LO NECESARIO', { bold: true, fontSize: 9 });
@@ -1750,9 +1786,9 @@ function generateAvisoTerminacionArt53(empresa, trab, datos = {}, sucursal = nul
     _p(state, datos.motivo_detalle, { indent: 3 });
   }
 
-  _p(state, `La presente conclusión no obedece a causa imputable a usted ni constituye sanción alguna. Quedan a su disposición, en el domicilio de la empresa, las cantidades que le corresponden por concepto de partes proporcionales de aguinaldo, vacaciones y prima vacacional generadas hasta la fecha senalada, así como la prima de antiguedad en los términos del artículo 162 de la Ley Federal del Trabajo.`);
+  _p(state, `La presente conclusión no obedece a causa imputable a usted ni constituye sanción alguna. Quedan a su disposición, en el domicilio de la empresa, las cantidades que le corresponden por concepto de partes proporcionales de aguinaldo, vacaciones y prima vacacional generadas hasta la fecha señalada, así como la prima de antigüedad en los términos del artículo 162 de la Ley Federal del Trabajo.`);
 
-  _p(state, `Se agradece a usted el desempeno prestado durante la vigencia de la relación de trabajo.`);
+  _p(state, `Se agradece a usted el desempeño prestado durante la vigencia de la relación de trabajo.`);
 
   _gap(state, 4);
   _checkY(state, 40);
@@ -1762,7 +1798,7 @@ function generateAvisoTerminacionArt53(empresa, trab, datos = {}, sucursal = nul
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(50,50,50);
   doc.text('ACUSE DE RECIBO', ml + 5, state.y + 7);
   doc.setFont('Roboto','normal'); doc.setFontSize(8.5); doc.setTextColor(40,40,40);
-  doc.text('Recibi original del presente aviso el día ____ de ______________ de ______',
+  doc.text('Recibí original del presente aviso el día ____ de ______________ de ______',
     ml + 5, state.y + 15);
   doc.setDrawColor(150,150,150);
   doc.line(ml + 5, state.y + 26, ml + 78, state.y + 26);
@@ -1774,7 +1810,7 @@ function generateAvisoTerminacionArt53(empresa, trab, datos = {}, sucursal = nul
   doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
   doc.line(ml, state.y + 16, ml + 90, state.y + 16);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE LEGAL', ml, state.y + 20.5);
+  doc.text('EL PATRÓN / REPRESENTANTE LEGAL', ml, state.y + 20.5);
   doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
   doc.text(empresa.representante || empresa.nombre, ml, state.y + 25);
   state.y += 34;
@@ -1827,7 +1863,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   // obligación y qué por acuerdo. Si no hay, el recibo sale idéntico al de antes.
   const grat       = Math.max(0, parseFloat(result.gratificacion) || 0);
   const totalPagar = result.totalPagar ?? result.total;
-  const tipo   = isLiq ? 'LIQUIDACION' : (grat > 0 ? 'FINIQUITO Y GRATIFICACION' : 'FINIQUITO');
+  const tipo   = isLiq ? 'LIQUIDACIÓN' : (grat > 0 ? 'FINIQUITO Y GRATIFICACIÓN' : 'FINIQUITO');
   const folio  = `${isLiq ? 'LIQ' : 'FIN'}-${Date.now().toString().slice(-6)}`;
   let y        = 0;
 
@@ -1872,7 +1908,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
 
   // Etiquetas
   doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(150,150,150);
-  doc.text('EL PATRON', ml + 3, y + 5);
+  doc.text('EL PATRÓN', ml + 3, y + 5);
   doc.text('EL TRABAJADOR', mid + 3, y + 5);
 
   // Patrón
@@ -1894,7 +1930,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   if (trab.curp)       { doc.text(`CURP: ${trab.curp}`,        mid+3, yw); yw += 4.2; }
   if (trab.nss)        { doc.text(`NSS: ${trab.nss}`,          mid+3, yw); yw += 4.2; }
   if (trab.puesto)     { doc.text(`Puesto: ${trab.puesto}`,     mid+3, yw); yw += 4.2; }
-  if (trab.departamento){ doc.text(`Area: ${trab.departamento}`, mid+3, yw); }
+  if (trab.departamento){ doc.text(`Área: ${trab.departamento}`, mid+3, yw); }
 
   y += rowH + 10;
 
@@ -1906,7 +1942,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   const smgFrontera = (() => { try { return _smgVigente('frontera'); } catch { return null; } })();
   const smgLabel    = (smgFrontera !== null && result.smg === smgFrontera)
     ? `Frontera Norte (${fmt(result.smg)})`
-    : `Area General (${fmt(result.smg)})`;
+    : `Área General (${fmt(result.smg)})`;
   const topeLabel   = fmt(2 * result.smg);
   const periodoMap  = { mensual:'Mensual', quincenal:'Quincenal', semanal:'Semanal' };
   const periodoLbl  = periodoMap[result.periodoSalario] || result.periodoSalario || 'Mensual';
@@ -1918,24 +1954,30 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
     body: [
       ['Fecha de ingreso',          npDate(trab.fecha_ingreso+'T00:00:00'),
        'Fecha de baja',             npDate(trab.fecha_baja+'T00:00:00')],
-      ['Antiguedad (años completos)', String(result.completed),
-       'Antiguedad (fracción)',      result.frac.toFixed(4)],
+      // "0.4521" es el número con el que se calcula, no el que el trabajador
+      // puede verificar. Se imprime la antigüedad en años y meses, que es lo
+      // que él sabe contar contra sus fechas de ingreso y baja.
+      ['Antigüedad',                 _antiguedadTexto(result),
+       'Años completos',             String(result.completed)],
       [`Salario ${periodoLbl.toLowerCase()}`, fmt(trab.salario_mensual || result.salario),
        'Periodo de pago',           periodoLbl],
       ['Salario diario',            fmt(result.daily),
        'SDI (Sal. Diario Integrado)',fmt(result.sdi)],
       ['Zona SMG',                  smgLabel,
-       'Tope prima antiguedad',     topeLabel],
-      ['Días laborados (total)',    `${result.diasLaborados} dias`,
-       `Días laborados en ${new Date(trab.fecha_baja+'T00:00:00').getFullYear()}`, `${result.diasEnAnio} dias`],
+       'Tope prima antigüedad',     topeLabel],
+      ['Días laborados (total)',    `${result.diasLaborados} días`,
+       `Días laborados en ${new Date(trab.fecha_baja+'T00:00:00').getFullYear()}`, `${result.diasEnAnio} días`],
       ['Centro de trabajo',         centroTrab,
        'Ciudad',                    ciudadTrab],
     ],
     styles:      { fontSize:8, cellPadding:2.8, textColor:[50,50,50] },
     headStyles:  { fillColor:[15,36,56], textColor:[21,128,61] },
     alternateRowStyles: { fillColor:[248,248,252] },
-    columnStyles:{ 0:{ fontStyle:'bold', cellWidth:44 }, 1:{ cellWidth:40 },
-                   2:{ fontStyle:'bold', cellWidth:44 }, 3:{ cellWidth:40 } },
+    // 44+39+44+38 = 165 mm. Sumaban 168 y autoTable tenía que estrechar las
+    // columnas 2 mm por su cuenta; con 165 el ajuste baja a 0.9 mm, que es el
+    // mínimo medido (por debajo vuelve a subir: el contenido ya no cabe).
+    columnStyles:{ 0:{ fontStyle:'bold', cellWidth:44 }, 1:{ cellWidth:39 },
+                   2:{ fontStyle:'bold', cellWidth:44 }, 3:{ cellWidth:38 } },
     theme: 'grid',
   });
   y = doc.lastAutoTable.finalY + 10;
@@ -1950,7 +1992,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
 
   doc.autoTable({
     startY: y, margin: { left:ml, right:mr },
-    head: [['Concepto', 'Periodo', 'Calculo', 'Importe']],
+    head: [['Concepto', 'Periodo', 'Cálculo', 'Importe']],
     body: result.items.map(item => [
       item.fundamento ? `${item.name} (${item.fundamento})` : item.name,
       item.periodo || '',
@@ -1965,11 +2007,13 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
     headStyles:  { fillColor:[15,36,56], textColor:[21,128,61], fontStyle:'bold', fontSize:8.5 },
     footStyles:  { fillColor:[15,36,56], textColor:[21,128,61], fontStyle:'bold', fontSize:11 },
     alternateRowStyles: { fillColor:[248,248,252] },
+    // 52+34+50+29 = 165 mm, el reparto que menos obliga a autoTable a estrechar
+    // las columnas por su cuenta (ver la tabla de arriba). Sumaban 166.
     columnStyles:{
       0:{ cellWidth:52, fontStyle:'bold' },
       1:{ cellWidth:34, textColor:[100,100,100], fontSize:7.3 },
       2:{ cellWidth:50, textColor:[100,100,100], fontSize:7.8 },
-      3:{ cellWidth:30, halign:'right', fontStyle:'bold' },
+      3:{ cellWidth:29, halign:'right', fontStyle:'bold' },
     },
     theme: 'grid',
     didParseCell: (data) => {
@@ -1988,12 +2032,12 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
     doc.text('II. GRATIFICACIÓN POR TERMINACIÓN (POR ACUERDO DE LAS PARTES)', ml, y); y += 5;
 
     const calcGrat = result.gratificacionDias
-      ? `${result.gratificacionDias} dias x ${fmt(result.gratificacionBase === 'sdi' ? result.sdi : result.daily)} (${result.gratificacionBase === 'sdi' ? 'SDI' : 'salario diario'})`
+      ? `${result.gratificacionDias} días x ${fmt(result.gratificacionBase === 'sdi' ? result.sdi : result.daily)} (${result.gratificacionBase === 'sdi' ? 'SDI' : 'salario diario'})`
       : 'Monto acordado entre las partes';
 
     doc.autoTable({
       startY: y, margin: { left:ml, right:mr },
-      head: [['Concepto', 'Calculo', 'Importe']],
+      head: [['Concepto', 'Cálculo', 'Importe']],
       body: [['Gratificación por terminación de la relación laboral', calcGrat, fmt(grat)]],
       foot: [['', 'TOTAL A PAGAR (I + II)', fmt(totalPagar)]],
       styles:      { fontSize:9, cellPadding:3.5, textColor:[40,40,40] },
@@ -2011,7 +2055,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
     const notaGrat = 'Esta gratificación se otorga por libre voluntad del Patrón, por encima de las prestaciones que la Ley Federal del Trabajo establece. No constituye prestación de ley, no modifica la naturaleza de la terminación ni crea derecho adquirido alguno para casos futuros.';
     const ngLines = doc.splitTextToSize(notaGrat, tw);
     ck(ngLines.length * 4.4 + 6);
-    doc.setFont('Roboto','italic'); doc.setFontSize(7.8); doc.setTextColor(110,110,110);
+    doc.setFont('Roboto','normal'); doc.setFontSize(7.8); doc.setTextColor(110,110,110);
     doc.text(ngLines, ml, y);
     y += ngLines.length * 4.4 + 10;
   }
@@ -2041,7 +2085,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
     const notaISR = `Estimación informativa: exención de 90 UMA por año de servicio sobre indemnizaciones, prima de antigüedad y gratificación (Art. 93 fr. XIII LISR, ${result.fiscal.aniosServicio} año(s) reconocido(s)); 30 UMA de aguinaldo y 15 UMA de prima vacacional (fr. XIV). El cálculo definitivo y su timbrado los determina el contador de la empresa.`;
     const niLines = doc.splitTextToSize(notaISR, tw);
     ck(niLines.length * 4.4 + 6);
-    doc.setFont('Roboto','italic'); doc.setFontSize(7.5); doc.setTextColor(110,110,110);
+    doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(110,110,110);
     doc.text(niLines, ml, y);
     y += niLines.length * 4.4 + 10;
   }
@@ -2069,7 +2113,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
     const aniosExencion  = Math.max(aniosComputables, 1);
     const topeExencion   = 90 * uma * aniosExencion;
     const montoExento    = Math.min(montoIndemnizatorio, topeExencion);
-    const isrTxt = `NOTA FISCAL — ART. 93 FRACC. XIII LISR: Los pagos por concepto de indemnización, prima de antiguedad y retiro pueden estar exentos de ISR hasta por el equivalente a 90 veces la UMA por cada año de servicio, computandose como año completo toda fracción mayor a seis meses. De los ${fmt(montoIndemnizatorio)} pagados por estos conceptos en el presente recibo, la exención estimada es de ${fmt(montoExento)} (tope: ${aniosExencion} año(s) computable(s) × 90 × ${fmt(uma)} UMA diaria vigente ${anioUma}). El excedente, si lo hubiere, esta sujeto a retención de ISR. Consulte a su contador para el calculo definitivo antes de efectuar el pago.`;
+    const isrTxt = `NOTA FISCAL — ART. 93 FRACC. XIII LISR: Los pagos por concepto de indemnización, prima de antigüedad y retiro pueden estar exentos de ISR hasta por el equivalente a 90 veces la UMA por cada año de servicio, computándose como año completo toda fracción mayor a seis meses. De los ${fmt(montoIndemnizatorio)} pagados por estos conceptos en el presente recibo, la exención estimada es de ${fmt(montoExento)} (tope: ${aniosExencion} año(s) computable(s) × 90 × ${fmt(uma)} UMA diaria vigente ${anioUma}). El excedente, si lo hubiere, está sujeto a retención de ISR. Consulte a su contador para el cálculo definitivo antes de efectuar el pago.`;
     ck(28);
     const isrLines = doc.splitTextToSize(isrTxt, tw - 10);
     const isrH = isrLines.length * 4.8 + 10;
@@ -2103,14 +2147,26 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   // para que un 99.995 no produzca un "100/100" de tres dígitos).
   const totalLetras = montoEnLetras(totalPagar);
 
+  // La declaración se fecha el día en que SE PAGA, no el de la baja. El pago
+  // suele ocurrir días después, y la versión anterior fechaba ambas cosas el
+  // día de la baja: el recibo afirmaba que el trabajador recibió el dinero en
+  // una fecha en la que todavía no lo había recibido. Cuando no se captura la
+  // fecha de pago se dejan puntos suspensivos para llenarlos al firmar, en vez
+  // de estampar una fecha que puede no ser cierta. generateConvenioTerminacion
+  // ya distinguía fecha_efectos de fecha_pago; esto lo alinea.
+  const fechaPagoRecibo = result.fechaPago || trab.fecha_pago_finiquito || null;
+  const fechaDecl = fechaPagoRecibo
+    ? npDate(fechaPagoRecibo)
+    : '_____ de _________________ de _______';
+
   // No se citan los Arts. 50, 76, 80, 87 y 162 aquí (ver comentario arriba):
   // cada concepto ya trae su fundamento en la tabla, y repetirlos en la
   // declaración sugeriría indebidamente que TODOS aplican a este recibo aunque
   // sea un finiquito sin indemnización constitucional (Art. 50).
   const declTxt1 = grat > 0
-    ? `En la Ciudad de ${ciudad}, a ${fechaBaja}, el C. ${trab.nombre}, con RFC ${trab.rfc||'N/A'}, declara haber recibido de ${empresa.nombre} la cantidad total de ${totalFmt} (${totalLetras}), integrada por ${fmt(result.total)} por concepto de ${isLiq ? 'liquidación' : 'finiquito'} y ${fmt(grat)} por concepto de gratificación otorgada por acuerdo de las partes, correspondientes a las prestaciones y conceptos generados durante la relación de trabajo que concluyo el ${fechaBaja}.`
-    : `En la Ciudad de ${ciudad}, a ${fechaBaja}, el C. ${trab.nombre}, con RFC ${trab.rfc||'N/A'}, declara haber recibido de ${empresa.nombre} la cantidad de ${totalFmt} (${totalLetras}) por los conceptos desglosados en el presente recibo, correspondientes a las prestaciones generadas durante la relación de trabajo que concluyo el ${fechaBaja}.`;
-  const declTxt2 = `El presente documento acredita el pago de los conceptos que en el se detallan. No constituye renuncia de derechos, la cual seria nula en términos del artículo 5o. fracción XIII de la Ley Federal del Trabajo.`;
+    ? `En ${ciudad}, a ${fechaDecl}, el C. ${trab.nombre}, con RFC ${trab.rfc||'N/A'}, declara haber recibido de ${empresa.nombre} la cantidad total de ${totalFmt} (${totalLetras}), integrada por ${fmt(result.total)} por concepto de ${isLiq ? 'liquidación' : 'finiquito'} y ${fmt(grat)} por concepto de gratificación otorgada por acuerdo de las partes, correspondientes a las prestaciones y conceptos generados durante la relación de trabajo que concluyó el ${fechaBaja}.`
+    : `En ${ciudad}, a ${fechaDecl}, el C. ${trab.nombre}, con RFC ${trab.rfc||'N/A'}, declara haber recibido de ${empresa.nombre} la cantidad de ${totalFmt} (${totalLetras}) por los conceptos desglosados en el presente recibo, correspondientes a las prestaciones generadas durante la relación de trabajo que concluyó el ${fechaBaja}.`;
+  const declTxt2 = `El presente documento acredita el pago de los conceptos que en él se detallan. No constituye renuncia de derechos, la cual sería nula en términos del artículo 5o. fracción XIII de la Ley Federal del Trabajo.`;
 
   doc.setFont('Roboto','normal'); doc.setFontSize(9.5); doc.setTextColor(30,30,30);
   const dLines1 = doc.splitTextToSize(declTxt1, tw);
@@ -2133,7 +2189,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   [c1, c2, c3].forEach(cx => doc.line(cx, y + 22, cx + sigW, y + 22));
 
   doc.setFont('Roboto','bold'); doc.setFontSize(7.5); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REP. LEGAL', c1 + sigW/2, y + 27, {align:'center'});
+  doc.text('EL PATRÓN / REP. LEGAL', c1 + sigW/2, y + 27, {align:'center'});
   doc.text('EL TRABAJADOR',          c2 + sigW/2, y + 27, {align:'center'});
   doc.text('TESTIGO',                c3 + sigW/2, y + 27, {align:'center'});
 
@@ -2150,7 +2206,7 @@ function generateRecibo(empresa, trab, result, sucursal = null) {
   // ══════════════════════════════════════════════════════════════════════
   _footerFolio(doc, ml, mr, folio, empresa.nombre);
 
-  doc.save(`recibo-${isLiq ? 'liquidacion' : 'finiquito'}-${trab.nombre||''.replace(/\s+/g,'-').toLowerCase()}.pdf`);
+  doc.save(_nombreArchivo(isLiq ? 'recibo-liquidación' : 'recibo-finiquito', trab));
 }
 
 // ─── CONVENIO DE TERMINACIÓN — ART. 33 LFT ───────────────────────────────────
@@ -2285,7 +2341,7 @@ function generateConvenioTerminacion(empresa, trab, result, datos = {}, sucursal
   doc.line(ml, state.y + 16, ml + sigW, state.y + 16);
   doc.line(ml + sigW + 16, state.y + 16, ml + sigW + 16 + sigW, state.y + 16);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE LEGAL', ml, state.y + 20.5);
+  doc.text('EL PATRÓN / REPRESENTANTE LEGAL', ml, state.y + 20.5);
   doc.text('EL TRABAJADOR', ml + sigW + 16, state.y + 20.5);
   doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
   doc.text(empresa.representante || empresa.nombre, ml, state.y + 25);
@@ -2373,16 +2429,16 @@ function generateActaComisionMixtaProductividad(empresa, datos = {}, sucursal = 
 
   doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(21,128,61);
   _checkY(state, 12);
-  doc.text('OPINION DE LA COMISIÓN', ml, state.y); state.y += 7;
+  doc.text('OPINIÓN DE LA COMISIÓN', ml, state.y); state.y += 7;
   _p(state, datos.opinion, { indent: 3 });
 
-  _p(state, `No habiendo mas asuntos que tratar, se da por concluida la presente sesión siendo las ${datos.hora_cierre || '____:____'} horas del ${npDate(fecha)}, firmando al calce quienes en ella intervinieron.`);
+  _p(state, `No habiendo más asuntos que tratar, se da por concluida la presente sesión siendo las ${datos.hora_cierre || '____:____'} horas del ${npDate(fecha)}, firmando al calce quienes en ella intervinieron.`);
 
   // Firmas de todos los integrantes, en dos columnas
   _gap(state, 6);
   _checkY(state, 30);
   const colW = state.tw / 2 - 8;
-  const todos = [...repP.map(r => ['Representante del patron', r]), ...repT.map(r => ['Representante de los trabajadores', r])];
+  const todos = [...repP.map(r => ['Representante del patrón', r]), ...repT.map(r => ['Representante de los trabajadores', r])];
   todos.forEach(([rotulo, nombre], i) => {
     const x = ml + (i % 2) * (colW + 16);
     if (i % 2 === 0) _checkY(state, 26);
@@ -2395,7 +2451,8 @@ function generateActaComisionMixtaProductividad(empresa, datos = {}, sucursal = 
     if (i % 2 === 1 || i === todos.length - 1) state.y += 28;
   });
 
-  return _salidaDoc(state, empresa, `acta-comisión-mixta-${datos.trabajador_nombre || ''.replace(/\s+/g,'-').toLowerCase() || 'sesion'}.pdf`, opts);
+  return _salidaDoc(state, empresa,
+    _nombreArchivo('acta-comisión-mixta', { nombre: datos.trabajador_nombre || 'sesión' }), opts);
 }
 
 /**
@@ -2437,7 +2494,7 @@ function generateDictamenPeriodoPrueba(empresa, trab, datos = {}, sucursal = nul
 
   _ciudadFecha(state, empresa.ciudad, fecha);
 
-  _p(state, `${empresa.nombre}, por conducto de ${empresa.representante || '_______________________________'}, emite el presente dictamen respecto del ${tipoPeriodo.etiqueta} del C. ${trab.nombre}, quien desempena el puesto de ${trab.puesto || '_______________'}, comprendido del ${datos.fecha_inicio_periodo ? npDate(datos.fecha_inicio_periodo) : '____________'} al ${datos.fecha_fin_periodo ? npDate(datos.fecha_fin_periodo) : '____________'}.`);
+  _p(state, `${empresa.nombre}, por conducto de ${empresa.representante || '_______________________________'}, emite el presente dictamen respecto del ${tipoPeriodo.etiqueta} del C. ${trab.nombre}, quien desempeña el puesto de ${trab.puesto || '_______________'}, comprendido del ${datos.fecha_inicio_periodo ? npDate(datos.fecha_inicio_periodo) : '____________'} al ${datos.fecha_fin_periodo ? npDate(datos.fecha_fin_periodo) : '____________'}.`);
 
   _hSeccion(state, 'I. Requisitos y conocimientos evaluados');
   _p(state, datos.requisitos_evaluados || 'Los inherentes al puesto conforme al contrato individual de trabajo.', { indent: 3 });
@@ -2451,8 +2508,8 @@ function generateDictamenPeriodoPrueba(empresa, trab, datos = {}, sucursal = nul
 
   _hSeccion(state, 'IV. Resolución');
   _p(state, acredita
-    ? `Tomando en cuenta la opinion de la Comisión Mixta de Productividad, Capacitación y Adiestramiento y la naturaleza de la categoría o puesto, se resuelve que EL TRABAJADOR SI ACREDITO ${tipoPeriodo.verbo.toUpperCase()}, por lo que la relación de trabajo continua por tiempo indeterminado, computandose la antiguedad desde el inicio del periodo (Art. 39-E LFT).`
-    : `Tomando en cuenta la opinion de la Comisión Mixta de Productividad, Capacitación y Adiestramiento y la naturaleza de la categoría o puesto, se resuelve que EL TRABAJADOR NO ACREDITO ${tipoPeriodo.verbo.toUpperCase()}, por lo que se dará por terminada la relación de trabajo sin responsabilidad para EL PATRON, en términos del artículo ${tipoPeriodo.articulo} de la Ley Federal del Trabajo. Esta resolución se notificara por escrito a EL TRABAJADOR.`);
+    ? `Tomando en cuenta la opinión de la Comisión Mixta de Productividad, Capacitación y Adiestramiento y la naturaleza de la categoría o puesto, se resuelve que EL TRABAJADOR SÍ ACREDITÓ ${tipoPeriodo.verbo.toUpperCase()}, por lo que la relación de trabajo continua por tiempo indeterminado, computándose la antigüedad desde el inicio del periodo (Art. 39-E LFT).`
+    : `Tomando en cuenta la opinión de la Comisión Mixta de Productividad, Capacitación y Adiestramiento y la naturaleza de la categoría o puesto, se resuelve que EL TRABAJADOR NO ACREDITÓ ${tipoPeriodo.verbo.toUpperCase()}, por lo que se dará por terminada la relación de trabajo sin responsabilidad para EL PATRÓN, en términos del artículo ${tipoPeriodo.articulo} de la Ley Federal del Trabajo. Esta resolución se notificará por escrito a EL TRABAJADOR.`);
 
   _gap(state, 8);
   _checkY(state, 30);
@@ -2460,7 +2517,7 @@ function generateDictamenPeriodoPrueba(empresa, trab, datos = {}, sucursal = nul
   doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
   doc.line(ml, state.y + 16, ml + 90, state.y + 16);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE LEGAL', ml, state.y + 20.5);
+  doc.text('EL PATRÓN / REPRESENTANTE LEGAL', ml, state.y + 20.5);
   doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
   doc.text(empresa.representante || empresa.nombre, ml, state.y + 25);
   state.y += 32;
@@ -2514,9 +2571,9 @@ function generateNotificacionNoAcreditacionPrueba(empresa, trab, datos = {}, suc
   doc.setFont('Roboto','bold'); doc.setFontSize(10); doc.setTextColor(20,20,20);
   doc.text('P R E S E N T E', ml, state.y); state.y += 10;
 
-  _p(state, `Por medio del presente se le comunica que, concluido el ${tipoPeriodo.etiqueta} pactado en su contrato individual de trabajo${datos.fecha_fin_periodo ? `, el ${npDate(datos.fecha_fin_periodo)}` : ''}, y tomando en cuenta la opinion de la Comisión Mixta de Productividad, Capacitación y Adiestramiento así como la naturaleza de la categoría o puesto, ${empresa.nombre} ha determinado que no se acreditaron los requisitos y conocimientos necesarios para desarrollar las labores contratadas, según consta en el dictamen de fecha ${npDate(datos.fecha_dictamen)}, del que se le entrega copia.`);
+  _p(state, `Por medio del presente se le comunica que, concluido el ${tipoPeriodo.etiqueta} pactado en su contrato individual de trabajo${datos.fecha_fin_periodo ? `, el ${npDate(datos.fecha_fin_periodo)}` : ''}, y tomando en cuenta la opinión de la Comisión Mixta de Productividad, Capacitación y Adiestramiento así como la naturaleza de la categoría o puesto, ${empresa.nombre} ha determinado que no se acreditaron los requisitos y conocimientos necesarios para desarrollar las labores contratadas, según consta en el dictamen de fecha ${npDate(datos.fecha_dictamen)}, del que se le entrega copia.`);
 
-  _p(state, `En consecuencia, con fundamento en el artículo ${tipoPeriodo.articulo} de la Ley Federal del Trabajo, se da por terminada la relación de trabajo SIN RESPONSABILIDAD PARA EL PATRON, con efectos a partir del ${npDate(fechaEfectos)}.`);
+  _p(state, `En consecuencia, con fundamento en el artículo ${tipoPeriodo.articulo} de la Ley Federal del Trabajo, se da por terminada la relación de trabajo SIN RESPONSABILIDAD PARA EL PATRÓN, con efectos a partir del ${npDate(fechaEfectos)}.`);
 
   _p(state, `Quedan a su disposición, en el domicilio de la empresa, las cantidades que le correspondan por concepto de partes proporcionales de las prestaciones generadas durante el periodo laborado.`);
 
@@ -2530,7 +2587,7 @@ function generateNotificacionNoAcreditacionPrueba(empresa, trab, datos = {}, suc
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(50,50,50);
   doc.text('ACUSE DE RECIBO', ml + 5, state.y + 7);
   doc.setFont('Roboto','normal'); doc.setFontSize(8.5); doc.setTextColor(40,40,40);
-  doc.text('Recibi original de la presente notificación y copia del dictamen el día ____', ml + 5, state.y + 15);
+  doc.text('Recibí original de la presente notificación y copia del dictamen el día ____', ml + 5, state.y + 15);
   doc.text('de ______________ de ______ a las ____:____ horas.', ml + 5, state.y + 21);
   doc.setDrawColor(150,150,150);
   doc.line(ml + 5, state.y + 31, ml + 78, state.y + 31);
@@ -2542,7 +2599,7 @@ function generateNotificacionNoAcreditacionPrueba(empresa, trab, datos = {}, suc
   doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
   doc.line(ml, state.y + 16, ml + 90, state.y + 16);
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE LEGAL', ml, state.y + 20.5);
+  doc.text('EL PATRÓN / REPRESENTANTE LEGAL', ml, state.y + 20.5);
   doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
   doc.text(empresa.representante || empresa.nombre, ml, state.y + 25);
   state.y += 34;
@@ -2720,7 +2777,7 @@ function generateActaPDF(acta, empresa, trab, sucursal = null, opts = {}) {
   const ph = doc.internal.pageSize.getHeight();
   const tw = pw - ml - mr;
 
-  const titles   = { amonestacion:'ACTA DE AMONESTACION', formal:'ACTA ADMINISTRATIVA', rescisoria:'ACTA DE RESCISIÓN DE CONTRATO DE TRABAJO' };
+  const titles   = { amonestacion:'ACTA DE AMONESTACIÓN', formal:'ACTA ADMINISTRATIVA', rescisoria:'ACTA DE RESCISIÓN DE CONTRATO DE TRABAJO' };
   const subtitles = { amonestacion:'Documento disciplinario — Ley Federal del Trabajo', formal:'Acta con apercibimiento — Artículo 47 LFT', rescisoria:'Rescisión sin responsabilidad patronal — Artículo 47 LFT' };
   const folio = `ACT-${acta.tipo.substring(0,3).toUpperCase()}-${Date.now().toString().slice(-6)}`;
   let y = pdfHeader(doc, titles[acta.tipo], subtitles[acta.tipo], ml, mr);
@@ -2731,12 +2788,12 @@ function generateActaPDF(acta, empresa, trab, sucursal = null, opts = {}) {
 
   // Partes
   doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(100,100,100);
-  doc.text('PATRON / EMPRESA:', ml, y); doc.text('TRABAJADOR:', pw/2+4, y); y += 5;
+  doc.text('PATRÓN / EMPRESA:', ml, y); doc.text('TRABAJADOR:', pw/2+4, y); y += 5;
   doc.setFont('Roboto','bold'); doc.setFontSize(9.5); doc.setTextColor(20,20,20);
   doc.text(empresa.nombre, ml, y); doc.text(trab.nombre, pw/2+4, y); y += 5;
   doc.setFont('Roboto','normal'); doc.setFontSize(8.5); doc.setTextColor(70,70,70);
   const pl = [empresa.rfc && `RFC: ${empresa.rfc}`, empresa.representante && `Rep.: ${empresa.representante}`].filter(Boolean);
-  const wl = [`Puesto: ${trab.puesto||''}`, trab.departamento && `Area: ${trab.departamento}`, trab.rfc && `RFC: ${trab.rfc}`].filter(Boolean);
+  const wl = [`Puesto: ${trab.puesto||''}`, trab.departamento && `Área: ${trab.departamento}`, trab.rfc && `RFC: ${trab.rfc}`].filter(Boolean);
   const max = Math.max(pl.length, wl.length);
   for (let i = 0; i < max; i++) {
     if (pl[i]) doc.text(pl[i], ml, y);
@@ -2786,20 +2843,20 @@ function generateActaPDF(acta, empresa, trab, sucursal = null, opts = {}) {
   y = pdfLine(doc, y, ml, mr) + 5;
   let clausula = '';
   if (acta.tipo === 'amonestacion') {
-    clausula = `Por medio del presente, ${empresa.nombre} hace constar la AMONESTACION formal al C. ${trab.nombre}, apercibiendole de que de reincidir en la conducta descrita podrá ser sujeto de medidas disciplinarias mas severas, incluyendo la rescisión sin responsabilidad para el patron.`;
+    clausula = `Por medio del presente, ${empresa.nombre} hace constar la AMONESTACIÓN formal al C. ${trab.nombre}, apercibiéndole de que de reincidir en la conducta descrita podrá ser sujeto de medidas disciplinarias más severas, incluyendo la rescisión sin responsabilidad para el patrón.`;
   } else if (acta.tipo === 'formal') {
     clausula = `Por medio del presente, ${empresa.nombre} levanta ACTA ADMINISTRATIVA al C. ${trab.nombre} por incurrir en la conducta antes descrita, la cual contraviene ${acta.causal||''}. Se le APERCIBE que de reincidir, la empresa podrá rescindir el contrato sin responsabilidad patronal en términos del artículo 47 de la LFT.`;
   } else {
     // No se informan plazos de impugnación: no es obligación del patrón asesorar
     // al trabajador, y el art. 518 LFT concede dos meses (no 30 días) desde el día
     // siguiente a la separación. Consignar un plazo más corto acredita mala fe.
-    clausula = `Con fundamento en el artículo 47 de la LFT, ${empresa.nombre} notifica al C. ${trab.nombre} la RESCISIÓN DE SU CONTRATO SIN RESPONSABILIDAD PARA EL PATRON. La empresa queda a disposición del trabajador para el pago de prestaciones proporcionales.`;
+    clausula = `Con fundamento en el artículo 47 de la LFT, ${empresa.nombre} notifica al C. ${trab.nombre} la RESCISIÓN DE SU CONTRATO SIN RESPONSABILIDAD PARA EL PATRÓN. La empresa queda a disposición del trabajador para el pago de prestaciones proporcionales.`;
   }
   doc.setFont('Roboto','normal'); doc.setFontSize(9.5); doc.setTextColor(30,30,30);
   const cl = doc.splitTextToSize(clausula, tw); doc.text(cl, ml, y); y += cl.length * 5.2 + 8;
 
-  const aceptTxt = { acepta:'El trabajador acepta los hechos y firma de conformidad.', no_acepta:'El trabajador no acepta los hechos pero firma para constancia.', no_firma:'EL TRABAJADOR SE NEGO A FIRMAR. Se hace constar ante testigos.' }[acta.aceptacion||'acepta'];
-  doc.setFont('Roboto','italic'); doc.setFontSize(8.5);
+  const aceptTxt = { acepta:'El trabajador acepta los hechos y firma de conformidad.', no_acepta:'El trabajador no acepta los hechos pero firma para constancia.', no_firma:'EL TRABAJADOR SE NEGÓ A FIRMAR. Se hace constar ante testigos.' }[acta.aceptacion||'acepta'];
+  doc.setFont('Roboto','normal'); doc.setFontSize(8.5);
   doc.setTextColor(acta.aceptacion === 'no_firma' ? 160 : 80, acta.aceptacion === 'no_firma' ? 50 : 80, acta.aceptacion === 'no_firma' ? 50 : 80);
   const al = doc.splitTextToSize(aceptTxt, tw); doc.text(al, ml, y); y += al.length * 5 + 10;
 
@@ -2808,7 +2865,7 @@ function generateActaPDF(acta, empresa, trab, sucursal = null, opts = {}) {
   // tienen y deben poder regenerarse sin fabricarla).
   if (String(acta.hora_cierre || '').trim()) {
     if (y + 30 > ph - 20) { doc.addPage(); y = 25; }
-    const constancia = `No habiendo mas hechos que hacer constar, se da por concluida la presente diligencia siendo las ${acta.hora_cierre} horas del día ${npDate(acta.fecha+'T00:00:00')}, leyendose integramente la presente acta a los que en ella intervinieron, quienes manifiestan estar conformes con su contenido y firman al margen y al calce para constancia.`;
+    const constancia = `No habiendo más hechos que hacer constar, se da por concluida la presente diligencia siendo las ${acta.hora_cierre} horas del día ${npDate(acta.fecha+'T00:00:00')}, leyéndose íntegramente la presente acta a los que en ella intervinieron, quienes manifiestan estar conformes con su contenido y firman al margen y al calce para constancia.`;
     doc.setFont('Roboto','normal'); doc.setFontSize(9); doc.setTextColor(30,30,30);
     const cn = doc.splitTextToSize(constancia, tw);
     doc.text(cn, ml, y); y += cn.length * 5 + 10;
@@ -2896,16 +2953,16 @@ function generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal = null) 
   doc.autoTable({
     startY: y, margin:{ left:ml, right:mr },
     body: [
-      ['Antiguedad', `${datos.antiguedadAnios}° año de servicio`],
+      ['Antigüedad', `${datos.antiguedadAnios}° año de servicio`],
       ['Vigencia de este periodo', `${npDate(datos.vigenciaIni + 'T00:00:00')} al ${npDate(datos.vigenciaFin + 'T00:00:00')}`],
-      ['Días que corresponden (Art. 76 LFT)', `${datos.diasCorresponden} dias`],
+      ['Días que corresponden (Art. 76 LFT)', `${datos.diasCorresponden} días`],
       // Etiqueta y valor cortos a propósito: con el texto largo esta fila
       // ocupaba dos renglones y empujaba las firmas a una segunda hoja.
       datos.diasDevengados != null &&
-        ['Días devengados al inicio', `${datos.diasDevengados} dias (proporcional)`],
-      ['Días gozados en este periodo', `${datos.diasGozados} dias`],
-      ['Saldo del periodo', `${datos.saldo} dias`],
-      ['Fechas de este disfrute', `${npDate(s.fecha_inicio + 'T00:00:00')} al ${npDate(s.fecha_fin + 'T00:00:00')} (${s.dias} días habiles)`],
+        ['Días devengados al inicio', `${datos.diasDevengados} días (proporcional)`],
+      ['Días gozados en este periodo', `${datos.diasGozados} días`],
+      ['Saldo del periodo', `${datos.saldo} días`],
+      ['Fechas de este disfrute', `${npDate(s.fecha_inicio + 'T00:00:00')} al ${npDate(s.fecha_fin + 'T00:00:00')} (${s.dias} días hábiles)`],
       parseFloat(s.prima_vacacional || 0) > 0 && ['Prima vacacional (Art. 80 LFT, min. 25%)', fmt(s.prima_vacacional)],
     ].filter(Boolean),
     // cellPadding 2.3 y no 3: con la fila de días devengados la tabla creció y
@@ -2993,7 +3050,7 @@ function generateNominaEfectivoPDF(empresa, periodo, filas) {
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
 
-  let y = pdfHeader(doc, 'NOMINA EN EFECTIVO', empresa.nombre, ml, mr);
+  let y = pdfHeader(doc, 'NÓMINA EN EFECTIVO', empresa.nombre, ml, mr);
 
   doc.setFont('Roboto','normal'); doc.setFontSize(9); doc.setTextColor(80,80,80);
   doc.text(`Periodo: ${periodo?.nombre || ''}  (${npDate((periodo?.fecha_inicio||'')+'T00:00:00')} al ${npDate((periodo?.fecha_fin||'')+'T00:00:00')})`, ml, y);
@@ -3014,11 +3071,13 @@ function generateNominaEfectivoPDF(empresa, periodo, filas) {
   });
   y = doc.lastAutoTable.finalY + 10;
 
-  doc.setFont('Roboto','italic'); doc.setFontSize(8); doc.setTextColor(100,100,100);
-  const nota = doc.splitTextToSize('Cada trabajador firma de conformidad haber recibido el monto en efectivo señalado, como comprobante para el patron.', pw - ml - mr);
+  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(100,100,100);
+  const nota = doc.splitTextToSize('Cada trabajador firma de conformidad haber recibido el monto en efectivo señalado, como comprobante para el patrón. Esta lista no sustituye al recibo individual de nómina de cada trabajador.', pw - ml - mr);
   doc.text(nota, ml, y);
 
-  doc.setFontSize(7); doc.setTextColor(160,160,160);
-  doc.text('Capital Humano MX', pw/2, ph-10, { align:'center' });
+  // Era el único documento sin folio ni paginación, y firmado por varias
+  // personas: una lista de raya de tres hojas sin número de página es
+  // exactamente la que se discute después por hoja faltante o sustituida.
+  _footerFolio(doc, ml, mr, `EFE-${Date.now().toString().slice(-7)}`, empresa.nombre);
   doc.save(`nomina-efectivo-${(periodo?.nombre||'periodo').replace(/\s+/g,'-').toLowerCase()}.pdf`);
 }

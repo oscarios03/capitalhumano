@@ -3105,20 +3105,15 @@ async function aprobarYGenerarPDF(reciboId) {
 
     closeModal();
 
-    // Generar PDF — usa pdfs.js si está disponible, si no la versión interna
-    if (typeof generateReciboNomina === 'function') {
-      await generateReciboNomina(reciboId);
-    } else {
-      const blob = await _generarReciboNominaBlob(reciboId);
-      if (blob) {
-        const url = URL.createObjectURL(blob);
-        const a   = document.createElement('a');
-        a.href = url;
-        a.download = `recibo-nomina-${reciboId.slice(-6)}.pdf`;
-        a.click();
-        URL.revokeObjectURL(url);
-      }
-    }
+    // El recibo lo emite pdfs.js, que se carga antes que este archivo
+    // (app.html). Aquí vivía una segunda implementación completa del recibo
+    // como respaldo por si aquélla faltaba; nunca llegó a ejecutarse y se
+    // quedó atrás — imprimía "RECIBO DE NOMINA" sin acento y le faltaban la
+    // fecha de pago, la CURP, la CLABE, la prima por día festivo, el detalle
+    // de descuentos y el pie con folio y hash. Dos recibos distintos para el
+    // mismo pago es exactamente lo que no puede pasar en un documento que se
+    // firma, así que se eliminó en vez de mantenerse sincronizada.
+    await generateReciboNomina(reciboId);
 
     // Refrescar la tabla si estamos en Tab 2
     if (_N.tab === 2) await _tabDetalle();
@@ -3127,199 +3122,6 @@ async function aprobarYGenerarPDF(reciboId) {
     alert('Error al generar PDF: ' + e.message);
     btnRestaurar(btn);
   }
-}
-
-// ── Generador de PDF interno (independiente de pdfs.js) ──────────────────────
-async function _generarReciboNominaBlob(reciboId) {
-  const { recibo, empresa } = await window._getNominaData(reciboId);
-  if (!recibo) return null;
-
-  const { jsPDF } = window.jspdf;
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
-  _registrarFuenteRoboto(doc);
-  const ml  = 25, mr = 25;
-  const pw  = doc.internal.pageSize.getWidth();
-  const ph  = doc.internal.pageSize.getHeight();
-  const tw  = pw - ml - mr;
-  const t   = recibo.trabajadores   || {};
-  const p   = recibo.periodos_nomina || {};
-
-  const folio = recibo.folio || `NOM-${reciboId.slice(-6)}`;
-  // Salario diario CON EL QUE SE CALCULÓ el recibo, no el vigente hoy.
-  const daily = salarioDiarioDelRecibo(recibo, calcSalarioDiario(t.salario_mensual || 0, t.periodo_salario || 'mensual'));
-  let y = 0;
-  const ck = (n = 20) => { if (y + n > ph - 20) { doc.addPage(); y = 22; } };
-
-  // 1. ENCABEZADO
-  doc.setFillColor(15, 20, 40); doc.rect(0, 0, pw, 36, 'F');
-  doc.setFont('Roboto','bold'); doc.setFontSize(12); doc.setTextColor(21,128,61);
-  doc.text(empresa.nombre || '', pw/2, 11, { align:'center' });
-  doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(180,185,200);
-  doc.text([empresa.rfc, empresa.domicilio].filter(Boolean).join(' | '), pw/2, 18, { align:'center' });
-  doc.setFont('Roboto','bold'); doc.setFontSize(11); doc.setTextColor(255,255,255);
-  doc.text('RECIBO DE NOMINA', pw/2, 30, { align:'center' });
-  y = 42;
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(120,120,120);
-  doc.text(`Folio: ${folio}  |  Periodo: ${p.nombre || ''}`, pw/2, y, { align:'center' });
-  y += 10;
-
-  // 2. BLOQUE TRABAJADOR
-  const bH = 40;
-  doc.setFillColor(248,248,252); doc.rect(ml, y, tw, bH, 'F');
-  doc.setDrawColor(220,220,220); doc.setLineWidth(0.3);
-  doc.rect(ml, y, tw, bH); doc.line(pw/2, y, pw/2, y + bH);
-  doc.setFont('Roboto','bold'); doc.setFontSize(10); doc.setTextColor(20,20,20);
-  doc.text(t.nombre || '', ml+3, y+8);
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(80,80,80);
-  let yi = y+14;
-  if (t.rfc)         { doc.text(`RFC: ${t.rfc}`,          ml+3, yi); yi+=4.2; }
-  if (t.nss)         { doc.text(`NSS: ${t.nss}`,          ml+3, yi); yi+=4.2; }
-  if (t.puesto)      { doc.text(`Puesto: ${t.puesto}`,    ml+3, yi); yi+=4.2; }
-  if (t.departamento){ doc.text(`Area: ${t.departamento}`,ml+3, yi); }
-  const c2x = pw/2 + 3; let yj = y+8;
-  doc.text(`Periodo: ${formatDateShort(p.fecha_inicio)} al ${formatDateShort(p.fecha_fin)}`, c2x, yj); yj+=4.5;
-  doc.text(`Días laborados: ${recibo.dias_laborados}`,  c2x, yj); yj+=4.5;
-  doc.text(`Salario diario: ${fmt(daily)}`,         c2x, yj); yj+=4.5;
-  doc.text(`Forma de pago: ${recibo.forma_pago || 'Deposito'}`, c2x, yj);
-  y += bH + 10;
-
-  // 3. PERCEPCIONES
-  const percRows = [['Salario base', `${recibo.dias_laborados} días x ${fmt(daily)}  Art. 82 LFT`, fmt(recibo.salario_base)]];
-  if (parseFloat(recibo.comisiones_ventas||0) > 0)      percRows.push(['Comisión s/ventas', `${fmt(recibo.monto_ventas)} x ${((recibo.pct_comision_ventas||0)*100).toFixed(2)}%  Art. 285-289 LFT`, fmt(recibo.comisiones_ventas)]);
-  if (parseFloat(recibo.comisiones_recuperacion||0) > 0) percRows.push(['Comisión s/recuperación', `${fmt(recibo.monto_recuperado)} x ${((recibo.pct_comision_recuper||0)*100).toFixed(2)}%  Art. 285-289 LFT`, fmt(recibo.comisiones_recuperacion)]);
-  if (parseFloat(recibo.bono_meta||0) > 0)              percRows.push([`Bono por meta${recibo.concepto_bono_meta?' — '+recibo.concepto_bono_meta:''}`, 'RIT / Acuerdo', fmt(recibo.bono_meta)]);
-  if (parseFloat(recibo.prima_vacacional||0) > 0)       percRows.push(['Prima vacacional prop.', 'Art. 80 LFT', fmt(recibo.prima_vacacional)]);
-  if (parseFloat(recibo.aguinaldo_prop||0) > 0)         percRows.push(['Aguinaldo proporcional', 'Art. 87 LFT', fmt(recibo.aguinaldo_prop)]);
-  if (parseFloat(recibo.monto_horas_extra||0) > 0)      percRows.push(['Horas extra', _detalleHorasExtra(recibo), fmt(recibo.monto_horas_extra)]);
-  if (parseFloat(recibo.prima_dominical||0) > 0)        percRows.push(['Prima dominical', 'Art. 71 LFT', fmt(recibo.prima_dominical)]);
-  if (parseFloat(recibo.prima_festivo||0) > 0)          percRows.push(['Prima por día festivo trabajado', `${recibo.dias_festivo_trab || ''} ${recibo.dias_festivo_trab ? `días x ${fmt(daily)} x 2  ` : ''}Art. 75 LFT`.trim(), fmt(recibo.prima_festivo)]);
-  if (parseFloat(recibo.pago_descanso||0) > 0)          percRows.push(['Descanso semanal trabajado', `${recibo.dias_descanso_trab || ''} ${recibo.dias_descanso_trab ? `días x ${fmt(daily)} x 2  ` : ''}Art. 73 LFT`.trim(), fmt(recibo.pago_descanso)]);
-  if (parseFloat(recibo.vales_despensa||0) > 0)         percRows.push(['Vales de despensa', _detalleVales(recibo), fmt(recibo.vales_despensa)]);
-  const _psFilas = (Array.isArray(recibo.prestaciones_detalle) ? recibo.prestaciones_detalle : [])
-    .filter(p => ['premio_puntualidad','premio_asistencia','ayuda_transporte','otro'].includes(p.tipo) && parseFloat(p.montoAplicado||0) > 0);
-  _psFilas.forEach(p => percRows.push([_labelPrestacion(p.tipo), `Exento ISR ${fmt(p.exentoISR||0)} · Gravado ${fmt(p.gravadoISR||0)}`, fmt(p.montoAplicado)]));
-  // Respaldo si el recibo se guardó sin el detalle: sin este renglón la tabla
-  // no suma lo que declara el subtotal.
-  if (!_psFilas.length && parseFloat(recibo.otras_prestaciones||0) > 0)
-    percRows.push(['Previsión social', 'Art. 93 fr. VIII LISR', fmt(recibo.otras_prestaciones)]);
-  if (parseFloat(recibo.bonos||0) > 0)                  percRows.push(['Bono adicional', 'Periodo', fmt(recibo.bonos)]);
-  if (parseFloat(recibo.otros_ingresos||0) > 0)         percRows.push([
-    parseFloat(recibo.dias_incapacidad||0) > 0 ? 'Incapacidad a cargo del patrón' : 'Otros ingresos',
-    parseFloat(recibo.dias_incapacidad||0) > 0 ? 'Primeros 3 días  Art. 42 fr. II LFT / 96 LSS' : '—',
-    fmt(recibo.otros_ingresos)]);
-  doc.autoTable({
-    startY: y, margin: { left:ml, right:mr },
-    head: [['PERCEPCIONES','Calculo','Importe']],
-    body: percRows,
-    foot: [['SUBTOTAL PERCEPCIONES','', fmt(recibo.total_percepciones)]],
-    styles: { fontSize:9, cellPadding:3 },
-    headStyles: { fillColor:[39,174,96], textColor:[255,255,255], fontStyle:'bold' },
-    footStyles: { fillColor:[27,120,66], textColor:[255,255,255], fontStyle:'bold', fontSize:9.5 },
-    alternateRowStyles: { fillColor:[240,255,244] },
-    columnStyles: { 0:{cellWidth:80,fontStyle:'bold'}, 1:{cellWidth:64,textColor:[100,100,100]}, 2:{cellWidth:32,halign:'right',fontStyle:'bold'} },
-    theme: 'grid',
-  });
-  y = doc.lastAutoTable.finalY + 8;
-
-  // 4. DEDUCCIONES
-  const dedRows = [];
-  if (parseFloat(recibo.monto_faltas||0) > 0)           dedRows.push(['Desc. por faltas', `${recibo.dias_falta} días x ${fmt(daily)}  Art. 58 LFT`, `-${fmt(recibo.monto_faltas)}`]);
-  if (parseFloat(recibo.monto_falta_justif||0) > 0)     dedRows.push(['Desc. faltas justificadas', `${recibo.dias_falta_justif} días x ${fmt(daily)}  Arts. 82-84 LFT`, `-${fmt(recibo.monto_falta_justif)}`]);
-  if (parseFloat(recibo.monto_permiso_sin||0) > 0)      dedRows.push(['Desc. permiso sin goce', `${recibo.dias_permiso_sin} dias`, `-${fmt(recibo.monto_permiso_sin)}`]);
-  if (parseFloat(recibo.cuota_imss||0) > 0)             dedRows.push(['Cuota IMSS obrero', _detalleIMSSObrero(recibo), `-${fmt(recibo.cuota_imss)}`]);
-  if (parseFloat(recibo.isr_retenido||0) > 0)           dedRows.push(['ISR retenido', 'Art. 96 LISR 2026', `-${fmt(recibo.isr_retenido)}`]);
-  // Ajuste anual (Art. 97 LISR): ya está sumado en total_deducciones, así que
-  // sin renglón el recibo de diciembre no cuadra. Puede ir a cargo o a favor.
-  const _ajusteAnual = parseFloat(recibo.ajuste_anual_isr||0);
-  if (_ajusteAnual !== 0)                               dedRows.push([
-    _ajusteAnual > 0 ? 'Ajuste anual de ISR (a cargo)' : 'Ajuste anual de ISR (a favor)',
-    'Art. 97 LISR', `${_ajusteAnual > 0 ? '-' : '+'}${fmt(Math.abs(_ajusteAnual))}`]);
-  if (parseFloat(recibo.fondo_ahorro_obrero||0) > 0)    dedRows.push(['Fondo de ahorro obrero', 'Art. 110 fr. IV LFT', `-${fmt(recibo.fondo_ahorro_obrero)}`]);
-  if (parseFloat(recibo.prestamo_empresa||0) > 0)       dedRows.push(['Prestamo empresa', 'Art. 110 fr. I LFT', `-${fmt(recibo.prestamo_empresa)}`]);
-  if (parseFloat(recibo.infonavit_descuento||0) > 0)    dedRows.push(['INFONAVIT', 'Art. 97 Ley INFONAVIT', `-${fmt(recibo.infonavit_descuento)}`]);
-  if (parseFloat(recibo.pension_alimenticia||0) > 0)    dedRows.push(['Pensión alimenticia', 'Art. 110 fr. V LFT', `-${fmt(recibo.pension_alimenticia)}`]);
-  (Array.isArray(recibo.descuentos_detalle) ? recibo.descuentos_detalle : []).forEach(d => {
-    if (parseFloat(d.monto || 0) > 0) dedRows.push([d.descripcion || d.tipo, d.numero_credito ? `Num. ${d.numero_credito}` : 'Art. 110 LFT', `-${fmt(d.monto)}`]);
-  });
-  if (parseFloat(recibo.otras_deducciones||0) > 0)      dedRows.push(['Otras deducciones', recibo.notas || '—', `-${fmt(recibo.otras_deducciones)}`]);
-  if (!dedRows.length) dedRows.push(['Sin deducciones','','$0.00']);
-  ck(dedRows.length * 10 + 50);
-  doc.autoTable({
-    startY: y, margin: { left:ml, right:mr },
-    head: [['DEDUCCIONES','Concepto','Importe']],
-    body: dedRows,
-    foot: [['SUBTOTAL DEDUCCIONES','', `-${fmt(recibo.total_deducciones)}`]],
-    styles: { fontSize:9, cellPadding:3 },
-    headStyles: { fillColor:[192,57,43], textColor:[255,255,255], fontStyle:'bold' },
-    footStyles: { fillColor:[120,30,20], textColor:[255,255,255], fontStyle:'bold', fontSize:9.5 },
-    alternateRowStyles: { fillColor:[255,245,245] },
-    columnStyles: { 0:{cellWidth:80,fontStyle:'bold'}, 1:{cellWidth:64,textColor:[100,100,100]}, 2:{cellWidth:32,halign:'right',fontStyle:'bold'} },
-    theme: 'grid',
-  });
-  y = doc.lastAutoTable.finalY + 10;
-
-  // 5. NETO A PAGAR
-  ck(30);
-  doc.setFillColor(15,20,40); doc.rect(ml, y, tw, 22, 'F');
-  doc.setFont('Roboto','bold'); doc.setFontSize(9); doc.setTextColor(180,185,200);
-  doc.text('NETO A PAGAR', pw/2, y+7, { align:'center' });
-  doc.setFontSize(15); doc.setTextColor(21,128,61);
-  doc.text(`${fmt(recibo.neto_pagar)}   (${montoEnLetras(recibo.neto_pagar)})`, pw/2, y+17, { align:'center' });
-  y += 30;
-
-  // 6. ACUMULADOS
-  ck(24);
-  doc.autoTable({
-    startY: y, margin: { left:ml, right:mr },
-    head: [[recibo.acum_percepciones != null ? 'Acumulado del ejercicio' : 'Importes de este período',
-            'Percibido','ISR retenido','IMSS obrero']],
-    body: [[
-      recibo.acum_percepciones != null
-        ? String(recibo.acum_anio || new Date(p.fecha_fin + 'T00:00:00').getFullYear())
-        : `${formatDateShort(p.fecha_inicio)} – ${formatDateShort(p.fecha_fin)}`,
-      fmt(recibo.acum_percepciones ?? recibo.total_percepciones),
-      fmt(recibo.acum_isr         ?? recibo.isr_retenido),
-      fmt(recibo.acum_imss        ?? recibo.cuota_imss),
-    ]],
-    styles: { fontSize:8, cellPadding:2.5, textColor:[100,100,100] },
-    headStyles: { fillColor:[70,70,90], textColor:[200,200,210], fontStyle:'bold', fontSize:7.5 },
-    theme: 'grid',
-  });
-  y = doc.lastAutoTable.finalY + 10;
-
-  // 7. DECLARACIÓN LEGAL
-  ck(22);
-  const decl = `El trabajador declara haber recibido la cantidad senalada como neto a pagar, conforme a los Artículos 82, 88 y 132 fracción VII de la Ley Federal del Trabajo.`;
-  doc.setFont('Roboto','normal'); doc.setFontSize(8); doc.setTextColor(120,120,120);
-  const dl = doc.splitTextToSize(decl, tw);
-  doc.text(dl, ml, y); y += dl.length * 4.5 + 8;
-
-  // 8. PLACEHOLDER CFDI
-  ck(22);
-  doc.setDrawColor(180,180,180); doc.setLineWidth(0.3); doc.setLineDash([2,2]);
-  doc.rect(ml, y, tw, 14); doc.setLineDash([]);
-  doc.setFont('Roboto','italic'); doc.setFontSize(7.5); doc.setTextColor(170,170,170);
-  doc.text('Timbrado CFDI — Proximamente (Art. 99 Fracc. III LISR)', pw/2, y+8, { align:'center' });
-  y += 22;
-
-  // 9. FIRMAS
-  ck(40);
-  const colW = tw/2 - 5;
-  const c1f = ml, c2f = ml + colW + 10;
-  doc.setDrawColor(150,150,150); doc.setLineWidth(0.4);
-  doc.line(c1f, y+18, c1f+colW, y+18);
-  doc.line(c2f, y+18, c2f+colW, y+18);
-  doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(30,30,30);
-  doc.text('EL PATRON / REPRESENTANTE', c1f+colW/2, y+23, {align:'center'});
-  doc.text('EL TRABAJADOR',             c2f+colW/2, y+23, {align:'center'});
-  doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(80,80,80);
-  doc.text(empresa.nombre || '', c1f+colW/2, y+28, {align:'center'});
-  doc.text(t.nombre || '',       c2f+colW/2, y+28, {align:'center'});
-
-  // 10. PIE DE PÁGINA
-  _footerFolio(doc, ml, mr, folio, empresa.nombre);
-
-  return doc.output('blob');
 }
 
 // Exponer para uso desde pdfs.js

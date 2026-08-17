@@ -15,14 +15,14 @@ CONTRATO INDIVIDUAL DE TRABAJO POR TIEMPO INDETERMINADO
 
 En la Ciudad de [CIUDAD], siendo el día [FECHA], comparecen por una parte
 [RAZÓN SOCIAL], con RFC [RFC_PATRON], representada por [REPRESENTANTE], con
-domicilio en [DOMICILIO], en adelante "EL PATRON"; y por la otra parte el C.
+domicilio en [DOMICILIO], en adelante "EL PATRÓN"; y por la otra parte el C.
 [NOMBRE_TRABAJADOR], con RFC [RFC_TRABAJADOR], CURP [CURP], NSS [NSS], en
 adelante "EL TRABAJADOR", quienes celebran el presente Contrato Individual
 de Trabajo al tenor de las siguientes declaraciones y cláusulas:
 
 DECLARACIONES
 
-I. Declara EL PATRON que es una empresa legalmente constituida, con actividad
+I. Declara EL PATRÓN que es una empresa legalmente constituida, con actividad
    en [GIRO], con domicilio fiscal en [DOMICILIO_FISCAL].
 
 II. Declara EL TRABAJADOR que tiene [EDAD] años de edad, estado civil
@@ -39,7 +39,7 @@ establecidas en los artículos 46 a 53 de la LFT.
 
 SEGUNDA. PERÍODO DE PRUEBA. Conforme al artículo 39-A de la LFT, se establece
 un período de prueba de [DIAS_PRUEBA] días naturales a partir del inicio de la
-relación laboral, durante el cual EL PATRON evaluará si EL TRABAJADOR cumple
+relación laboral, durante el cual EL PATRÓN evaluará si EL TRABAJADOR cumple
 los requisitos y tiene las capacidades necesarias para el puesto. Transcurrido
 dicho período sin notificación de rescisión, el contrato quedará ratificado.
 
@@ -49,7 +49,7 @@ las siguientes funciones: [FUNCIONES]. EL TRABAJADOR queda obligado a realizar
 todas las actividades que le sean encomendadas por sus superiores jerárquicos
 dentro de sus atribuciones.
 
-CUARTA. SALARIO. EL PATRON pagará a EL TRABAJADOR un salario [PERIODO_SALARIO]
+CUARTA. SALARIO. EL PATRÓN pagará a EL TRABAJADOR un salario [PERIODO_SALARIO]
 de $[SALARIO].00 M.N. ([SALARIO_LETRAS] PESOS 00/100 M.N.), que será cubierto
 mediante [FORMA_PAGO], los días [DIAS_PAGO]. El salario se cubre en su
 totalidad por la jornada ordinaria convenida, sin que en ningún caso sea
@@ -126,7 +126,7 @@ DÉCIMA SÉPTIMA. SUPLETORIEDAD. ${CLAUSULAS.supletoriedad}
 
 Se firma en dos tantos originales en la ciudad de [CIUDAD], el día [FECHA].
 
-EL PATRON                           EL TRABAJADOR
+EL PATRÓN                           EL TRABAJADOR
 [REPRESENTANTE]                     [NOMBRE_TRABAJADOR]
 [RAZON_SOCIAL]                      RFC: [RFC_TRABAJADOR]
 
@@ -139,7 +139,7 @@ _____________________               _____________________
 CONTRATO INDIVIDUAL DE TRABAJO POR TIEMPO DETERMINADO
 
 En la Ciudad de [CIUDAD], siendo el día [FECHA], comparecen [RAZÓN SOCIAL]
-(EL PATRON) y el C. [NOMBRE_TRABAJADOR] (EL TRABAJADOR), quienes celebran
+(EL PATRÓN) y el C. [NOMBRE_TRABAJADOR] (EL TRABAJADOR), quienes celebran
 el presente contrato al tenor de las siguientes cláusulas:
 
 ADVERTENCIA LEGAL: El contrato por tiempo determinado sólo es válido cuando
@@ -203,7 +203,7 @@ Se firma en [CIUDAD] el día [FECHA].
   contrato_comision: `
 CONTRATO INDIVIDUAL DE TRABAJO PARA TRABAJADOR COMISIONISTA
 
-En [CIUDAD], siendo el [FECHA], celebran [RAZÓN SOCIAL] (EL PATRON) y el
+En [CIUDAD], siendo el [FECHA], celebran [RAZÓN SOCIAL] (EL PATRÓN) y el
 C. [NOMBRE_TRABAJADOR] (EL TRABAJADOR COMISIONISTA), el presente contrato
 conforme a los artículos 285 a 289 de la Ley Federal del Trabajo.
 
@@ -215,8 +215,8 @@ días naturales para verificar el desempeño en ventas y cumplimiento de objetiv
 
 TERCERA. OBJETO Y ZONA. EL TRABAJADOR prestará sus servicios como [PUESTO],
 con cobertura en la zona: [ZONA_ASIGNADA]. Sus actividades principales son:
-[FUNCIONES]. Los días de presentación en oficina serán: [DIAS_PRESENTACION],
-en el horario [HORARIO_PRESENTACION].
+[FUNCIONES]. Los días de presentación en oficina serán: [DIAS_PRESENTACIÓN],
+en el horario [HORARIO_PRESENTACIÓN].
 
 CUARTA. REMUNERACIÓN POR COMISIÓN. La remuneración se integrará por comisiones
 conforme a la siguiente tabla:
@@ -269,7 +269,7 @@ Se firma en [CIUDAD] el [FECHA], en dos tantos originales.
   contrato_obra: `
 CONTRATO INDIVIDUAL DE TRABAJO POR OBRA O SERVICIO DETERMINADO
 
-En [CIUDAD], siendo el [FECHA], celebran [RAZÓN SOCIAL] (EL PATRON) y
+En [CIUDAD], siendo el [FECHA], celebran [RAZÓN SOCIAL] (EL PATRÓN) y
 el C. [NOMBRE_TRABAJADOR] (EL TRABAJADOR), el presente contrato conforme
 al artículo 36 de la Ley Federal del Trabajo.
 
@@ -284,7 +284,7 @@ estimada el [FECHA_FIN_PROYECTO]. Las funciones específicas del trabajador en
 este proyecto son: [FUNCIONES_PROYECTO].
 
 SEGUNDA. FUNCIONES ESPECÍFICAS. EL TRABAJADOR desempeñará el cargo de [PUESTO]
-participando en el proyecto descrito: [DESCRIPCION_PROYECTO].
+participando en el proyecto descrito: [DESCRIPCIÓN_PROYECTO].
 Fases del proyecto: [HITOS_PROYECTO].
 
 TERCERA. SALARIO. Salario [PERIODO] de $[SALARIO].00 M.N., mediante [FORMA_PAGO].
@@ -333,7 +333,7 @@ Se firma en [CIUDAD] el [FECHA], en dos tantos originales.
   contrato_temporada: `
 CONTRATO INDIVIDUAL DE TRABAJO POR TEMPORADA
 
-En [CIUDAD], siendo el [FECHA], celebran [RAZÓN SOCIAL] (EL PATRON) y
+En [CIUDAD], siendo el [FECHA], celebran [RAZÓN SOCIAL] (EL PATRÓN) y
 el C. [NOMBRE_TRABAJADOR] (EL TRABAJADOR), el presente contrato conforme
 a los artículos 35, 42 fracción VIII y 43 fracción V de la Ley Federal del Trabajo.
 
@@ -359,7 +359,7 @@ Las prestaciones se calculan proporcionalmente al tiempo efectivamente laborado.
 [CONDICIONES_INACTIVIDAD]
 
 CUARTA. LUGAR. Servicios en [DOMICILIO]. Si una temporada específica requiere
-prestar el servicio en una ubicación distinta, EL PATRON lo notificará al convocar
+prestar el servicio en una ubicación distinta, EL PATRÓN lo notificará al convocar
 dicha temporada (Art. 25 fracción IV LFT) y cubrirá los gastos de traslado.
 
 QUINTA. JORNADA. Durante temporada activa: [HORA_INICIO] a [HORA_FIN] hrs., días [DIAS_SEMANA].
@@ -408,7 +408,7 @@ Folio: [FOLIO]
 Lugar: [LUGAR], siendo las [HORA] del día [FECHA].
 
 PARTES PRESENTES:
-- EL PATRON: [RAZÓN SOCIAL], representado por [REPRESENTANTE]
+- EL PATRÓN: [RAZÓN SOCIAL], representado por [REPRESENTANTE]
 - EL TRABAJADOR: [NOMBRE_TRABAJADOR], con cargo de [PUESTO]
 
 DATOS DE LA FALTA:
@@ -419,7 +419,7 @@ Causal legal: [CAUSAL_LEGAL]
 Reincidencia: [ES_REINCIDENTE]
 
 DESCRIPCIÓN DE LOS HECHOS:
-[DESCRIPCION_HECHOS]
+[DESCRIPCIÓN_HECHOS]
 
 EVIDENCIA DISPONIBLE:
 [EVIDENCIA]
@@ -434,7 +434,7 @@ incluyendo la rescisión de la relación laboral sin responsabilidad para el pat
 en términos del artículo 47 de la Ley Federal del Trabajo.
 
 POSICIÓN DEL TRABAJADOR:
-[REACCION_TRABAJADOR]
+[REACCIÓN_TRABAJADOR]
 
 TESTIGOS:
 [TESTIGO1_NOMBRE] — [TESTIGO1_PUESTO]
@@ -442,7 +442,7 @@ TESTIGOS:
 
 Firman al calce en señal de conocimiento y [ACEPTACIÓN]:
 
-EL PATRON                    EL TRABAJADOR
+EL PATRÓN                    EL TRABAJADOR
 ________________             ________________
 
 TESTIGO 1                    TESTIGO 2
@@ -457,11 +457,11 @@ Folio: [FOLIO]
 Lugar: [LUGAR], siendo las [HORA] del día [FECHA].
 
 PARTES PRESENTES:
-- EL PATRON: [RAZÓN SOCIAL], representado por [REPRESENTANTE]
+- EL PATRÓN: [RAZÓN SOCIAL], representado por [REPRESENTANTE]
 - EL TRABAJADOR: [NOMBRE_TRABAJADOR], cargo: [PUESTO], área: [DEPARTAMENTO]
 
 I. DESCRIPCIÓN DETALLADA DE LOS HECHOS:
-[DESCRIPCION_HECHOS]
+[DESCRIPCIÓN_HECHOS]
 
 II. IMPACTO DE LOS HECHOS:
 [IMPACTO]
@@ -485,7 +485,7 @@ términos del artículo 47 de la LFT.
 OBJETIVO DEL ACTA: [OBJETIVO]
 
 POSICIÓN DEL TRABAJADOR:
-[REACCION_TRABAJADOR]
+[REACCIÓN_TRABAJADOR]
 
 TESTIGOS:
 [TESTIGO1_NOMBRE] — [TESTIGO1_PUESTO]
@@ -493,7 +493,7 @@ TESTIGOS:
 
 FIRMAS DE CONOCIMIENTO:
 
-EL PATRON                    EL TRABAJADOR
+EL PATRÓN                    EL TRABAJADOR
 ________________             ________________
 
 TESTIGO 1                    TESTIGO 2
@@ -508,12 +508,12 @@ Folio: [FOLIO]
 Lugar: [LUGAR], siendo las [HORA] del día [FECHA].
 
 COMPARECIENTES:
-- EL PATRON: [RAZÓN SOCIAL], RFC [RFC_PATRON], representado por [REPRESENTANTE]
+- EL PATRÓN: [RAZÓN SOCIAL], RFC [RFC_PATRON], representado por [REPRESENTANTE]
 - EL TRABAJADOR: C. [NOMBRE_TRABAJADOR], RFC [RFC_TRABAJADOR], CURP [CURP],
   cargo: [PUESTO], departamento: [DEPARTAMENTO], con antigüedad desde [FECHA_INGRESO].
 
 I. HECHOS QUE MOTIVAN LA RESCISIÓN:
-[DESCRIPCION_HECHOS_DETALLADA]
+[DESCRIPCIÓN_HECHOS_DETALLADA]
 
 II. CAUSAL DE RESCISIÓN:
 Con fundamento en el artículo 47, [CAUSAL_ART47], de la Ley Federal del Trabajo,
@@ -530,7 +530,7 @@ V. ACUERDO ECONÓMICO:
 [ACUERDO_ECONOMICO]
 
 VI. POSICIÓN DEL TRABAJADOR:
-[REACCION_TRABAJADOR]
+[REACCIÓN_TRABAJADOR]
 
 NOTA: El trabajador se negó a firmar — Se hace constar ante la presencia de
 los testigos que acuden al presente acto.
@@ -539,7 +539,7 @@ TESTIGOS PRESENCIALES:
 [TESTIGO1_NOMBRE] — [TESTIGO1_PUESTO]
 [TESTIGO2_NOMBRE] — [TESTIGO2_PUESTO]
 
-EL PATRON                    EL TRABAJADOR
+EL PATRÓN                    EL TRABAJADOR
 ________________             ________________
 [REPRESENTANTE]              [NOMBRE_TRABAJADOR]
 
@@ -599,7 +599,7 @@ Por medio del presente, [RAZÓN SOCIAL], con RFC [RFC_PATRON], a través de su
 Representante Legal [REPRESENTANTE], le comunica formalmente la TERMINACIÓN
 DE SU RELACIÓN LABORAL, con efectos a partir del día [FECHA_BAJA].
 
-TIPO DE TERMINACIÓN: [TIPO_TERMINACION]
+TIPO DE TERMINACIÓN: [TIPO_TERMINACIÓN]
 
 CONTEXTO Y JUSTIFICACIÓN:
 [CONTEXTO_ADICIONAL]
@@ -612,7 +612,7 @@ DATOS DE LA RELACIÓN LABORAL:
 - Antigüedad: [ANTIGUEDAD]
 
 PRESTACIONES Y LIQUIDACIÓN:
-La empresa procede al pago de la [LIQUIDACION_O_FINIQUITO] que corresponda
+La empresa procede al pago de la [LIQUIDACIÓN_O_FINIQUITO] que corresponda
 conforme a la Ley Federal del Trabajo, cuyo desglose se detalla en el recibo
 adjunto. [CONDICIONES_ESPECIALES]
 
@@ -622,7 +622,7 @@ ENTREGA DE BIENES Y DOCUMENTOS:
 Conforme a lo anterior, el Trabajador reconoce haber sido notificado de la
 terminación de su relación laboral.
 
-EL PATRON                    EL TRABAJADOR
+EL PATRÓN                    EL TRABAJADOR
 ________________             ________________
 [REPRESENTANTE]              [NOMBRE_TRABAJADOR]
 [RAZÓN SOCIAL]               RFC: [RFC_TRABAJADOR]
