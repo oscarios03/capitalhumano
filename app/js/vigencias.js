@@ -123,6 +123,19 @@ function _umaVigente(anio = new Date().getFullYear()) {
 }
 
 /**
+ * Garantiza que el caché de config_valores esté cargado antes de calcular.
+ * valorVigente() es síncrona y no puede esperar la consulta, así que una vista
+ * que se abre directa (recargar la página sobre #bajas, entrar por un enlace
+ * de alerta) podría calcular antes de que existan valores. Idempotente y
+ * barata: si ya está cargado, devuelve de inmediato.
+ */
+async function asegurarVigencias() {
+  if (typeof cargarConfigValores !== 'function') return;
+  try { await cargarConfigValores(); }
+  catch (e) { console.warn('config_valores:', e.message); }
+}
+
+/**
  * Comprueba por adelantado que estén configuradas todas las vigencias que
  * necesita un documento con cálculos legales, para fallar antes de abrir el
  * PDF y no a la mitad. Devuelve el primer ErrorVigencia encontrado, o null.

@@ -52,6 +52,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('topbar-empresa').textContent = CTX.empresa.nombre;
   document.getElementById('topbar-user').textContent    = CTX.perfil?.nombre || CTX.user.email;
 
+  // Valores que caducan cada año (salario mínimo, UMA). Se cargan aquí y no
+  // sólo al pintar el Panel de Control: mientras el caché esté sin cargar,
+  // vigencias.js LANZA, así que entrar directo a una vista con cálculos
+  // —recargar la página sobre #bajas, abrir un enlace de alerta— dejaba
+  // "Aún no se han cargado los valores vigentes" para siempre, porque nada
+  // volvía a intentar la carga. Arranca en paralelo con el plan y se espera
+  // antes de la primera ruta: ninguna vista se pinta sin sus vigencias.
+  const vigenciasListas = cargarConfigValores()
+    .catch(e => { console.warn('config_valores:', e.message); return {}; });
+
   // Plan de suscripción: gates de UI y banner (plan.js)
   await cargarPlan();
   aplicarGatesUI();
@@ -77,6 +87,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (btn) btn.style.display = '';
     }
   }).catch(() => {});
+
+  await vigenciasListas;
 
   // Router por hash
   window.addEventListener('hashchange', routeFromHash);
