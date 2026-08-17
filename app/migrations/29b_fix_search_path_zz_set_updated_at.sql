@@ -1,0 +1,22 @@
+-- ═══════════════════════════════════════════════════════════════════════════
+--  Capital Humano MX — Fix: search_path fijo en zz_set_updated_at()
+--
+--  ⚠️ YA APLICADA EN PRODUCCIÓN. Este archivo es el respaldo del SQL que se
+--  corrió vía MCP el 2026-07-12; se recuperó de
+--  `supabase_migrations.schema_migrations` (version 20260712020337,
+--  name `30_fix_search_path_zz_set_updated_at`) porque nunca se versionó aquí.
+--
+--  OJO CON EL NÚMERO: en el historial de Supabase se llama `30_*`, pero el 30
+--  local ya lo ocupa `30_migration_puestos.sql` (aplicada tres días después,
+--  el 2026-07-15). Se archiva como `29b_` para que el orden de los archivos
+--  refleje el orden real de aplicación. El nombre que vale para cruzar contra
+--  la BD es el del historial, citado arriba.
+--
+--  Es el último cabo del hardening de search_path de la auditoría de seguridad
+--  del 2026-07-10/11 (migraciones 25-28): `zz_set_updated_at()` se quedó fuera
+--  de aquella pasada.
+--
+--  Idempotente: puede ejecutarse múltiples veces sin error.
+-- ═══════════════════════════════════════════════════════════════════════════
+
+ALTER FUNCTION public.zz_set_updated_at() SET search_path = public;
