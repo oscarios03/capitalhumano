@@ -15,6 +15,22 @@ const PRIMA_ANTIG_DAYS = 12;
 const INDEM_CONST_DAYS = 90;
 const DIAS_20_POR_ANIO = 20;  // Art. 50 fracc. II LFT — cuando el patrón se niega a reinstalar
 
+/**
+ * Faltas injustificadas en 30 días naturales que hacen nacer la causal de
+ * rescisión del Art. 47 fr. X LFT.
+ *
+ * La fracción dice "MÁS DE TRES faltas de asistencia en un período de treinta
+ * días", así que la causal nace con la CUARTA. La plataforma marcaba causal
+ * desde la tercera —y la pantalla de incidencias desde la PRIMERA— y ofrecía
+ * ahí mismo el acta rescisoria citando esta fracción. Un acta fundada por
+ * debajo del umbral es una rescisión injustificada: la exposición es la
+ * indemnización del Art. 50 más los salarios caídos del Art. 48.
+ *
+ * Fuente única para el cliente; el espejo en SQL vive en generar_alertas()
+ * (migración 53). Si se cambia aquí, hay que cambiarlo allá.
+ */
+const FALTAS_CAUSAL_47X = 4;
+
 const VACATION_TABLE = [
   { from:1,  to:1,  days:12 }, { from:2,  to:2,  days:14 },
   { from:3,  to:3,  days:16 }, { from:4,  to:4,  days:18 },
@@ -478,12 +494,21 @@ function _ceavPatronalPct(sbcDiario, umaDiaria, smgDiario) {
  * @param {string} [smgZone]       'general' | 'frontera' (para el renglón 1 SM de CEAV)
  * @returns {{total:number, desglose:Object}} Cuota patronal del período
  */
-function calcIMSSPatronal(sbcDiario, diasCotiz, umaDiaria, primaRiesgoPct, smgZone = 'general') {
+function calcIMSSPatronal(sbcDiario, diasCotiz, umaDiaria, primaRiesgoPct, smgZone = 'general', diasPeriodo = null) {
   const dias      = Math.max(0, diasCotiz || 0);
   const base      = Math.min(Math.max(0, sbcDiario || 0), 25 * umaDiaria); // tope 25 UMA (Art. 28 LSS)
   const excedente = Math.max(0, base - 3 * umaDiaria);
   const primaRT   = Math.max(0, parseFloat(primaRiesgoPct) || 0.54355) / 100;
   const smgDiario = _smgVigente(smgZone);
+
+  // Art. 31 fr. I LSS: en ausencias de menos de OCHO días consecutivos el
+  // patrón puede descontar los días de las cuotas, EXCEPTO la cuota fija de
+  // enfermedades y maternidad del Art. 106 fr. I, que se sigue cubriendo
+  // íntegra. Prorratearla también subestimaba el costo patronal real. Sólo se
+  // aplica si quien llama informa los días del período; sin ese dato se
+  // conserva el prorrateo anterior.
+  const diasCuotaFija = Number.isFinite(diasPeriodo) && diasPeriodo > dias
+    && (diasPeriodo - dias) < 8 ? Math.max(0, diasPeriodo) : dias;
 
   const d = {
     cuotaFija:     umaDiaria * 0.2040,
@@ -499,7 +524,7 @@ function calcIMSSPatronal(sbcDiario, diasCotiz, umaDiaria, primaRiesgoPct, smgZo
   const desglose = {};
   let total = 0;
   for (const [k, v] of Object.entries(d)) {
-    desglose[k] = parseFloat((v * dias).toFixed(2));
+    desglose[k] = parseFloat((v * (k === 'cuotaFija' ? diasCuotaFija : dias)).toFixed(2));
     total += desglose[k];
   }
   return { total: parseFloat(total.toFixed(2)), desglose };
@@ -623,8 +648,11 @@ function esFestivoEmpresa(fechaISO, prest) {
 // ─── PRIMA DOMINICAL Y PAGO DE DÍA FESTIVO (Arts. 71, 74-75 LFT) ─────────────
 /**
  * Prima dominical (Art. 71 LFT): quien preste servicios en domingo tiene
- * derecho a una prima adicional del 25% (mínimo) sobre el salario del día,
- * cuando ese día corresponde a su jornada ordinaria de descanso.
+ * derecho a una prima adicional del 25% (mínimo) sobre el salario de los días
+ * ordinarios de trabajo. Se debe por el solo hecho de laborar en domingo —el
+ * supuesto típico es el de quien descansa otro día de la semana— y NO exige
+ * que el domingo sea su día de descanso. Cuando además lo es, esta prima se
+ * acumula al salario doble del Art. 73 (calcularPagoDescansoSemanal).
  * @param {number} salarioDiario
  * @param {number} domingosTrabajados
  * @param {number} [pct=0.25]  Porcentaje pactado (nunca menor a 0.25)
@@ -661,9 +689,17 @@ function calcularPrimaDominical(salarioDiario, domingosTrabajados, pct = 0.25) {
  *        periodo. El piso del salario mínimo se mide sobre el neto, no sobre
  *        el bruto: sin esto, retenciones + descuentos podían dejar al
  *        trabajador por debajo del mínimo pese al tope.
+ * @param {number} [diasDevengados]  Días efectivamente devengados (sin faltas
+ *        ni permisos sin goce). Es la base de las modalidades proporcionales al
+ *        tiempo —el factor VSM del INFONAVIT—, que se calculaban sobre el
+ *        periodo completo y descontaban la cuota de días que el trabajador no
+ *        cobró. Por omisión, `diasPeriodo`. El piso del Art. 110 sigue
+ *        midiéndose sobre `diasPeriodo`: reducirlo también permitiría
+ *        descontar más, y ese tope existe para lo contrario.
  * @returns {{ aplicados: Array, totalDescontado: number }}
  */
-function calcularDescuentosPeriodo(descuentos, salarioPeriodo, diasPeriodo, smgDiario, umaDiaria, retencionesPrevias = 0) {
+function calcularDescuentosPeriodo(descuentos, salarioPeriodo, diasPeriodo, smgDiario, umaDiaria, retencionesPrevias = 0, diasDevengados = null) {
+  const diasProporcion = Number.isFinite(diasDevengados) ? Math.max(0, diasDevengados) : diasPeriodo;
   const smgPeriodo    = smgDiario * diasPeriodo;
   // El piso del salario mínimo se mide sobre lo que el trabajador REALMENTE va
   // a cobrar, así que hay que descontar antes el ISR y la cuota obrera del
@@ -682,7 +718,7 @@ function calcularDescuentosPeriodo(descuentos, salarioPeriodo, diasPeriodo, smgD
   for (const d of ordenados) {
     let monto = 0;
     if (d.modalidad === 'porcentaje') monto = salarioPeriodo * (parseFloat(d.valor) || 0) / 100;
-    else if (d.modalidad === 'vsm')   monto = (parseFloat(d.valor) || 0) * umaDiaria * diasPeriodo;
+    else if (d.modalidad === 'vsm')   monto = (parseFloat(d.valor) || 0) * umaDiaria * diasProporcion;
     else                              monto = parseFloat(d.valor) || 0; // cuota_fija
 
     monto = Math.max(0, parseFloat(monto.toFixed(2)));
@@ -732,6 +768,26 @@ function calcularDescuentosPeriodo(descuentos, salarioPeriodo, diasPeriodo, smgD
  */
 function calcularPagoFestivo(salarioDiario, diasFestivosTrabajados) {
   return parseFloat(((salarioDiario || 0) * 2 * (diasFestivosTrabajados || 0)).toFixed(2));
+}
+
+/**
+ * Art. 73 LFT: los trabajadores no están obligados a prestar servicios en sus
+ * días de descanso; si se quebranta, el patrón paga —independientemente del
+ * salario que corresponda por el descanso— un salario DOBLE por el servicio
+ * prestado. Percepción total del día: triple, igual que el festivo del Art. 75.
+ *
+ * Igual que calcularPagoFestivo(), regresa SOLO la parte adicional: el salario
+ * ordinario de ese día ya viaja en el salario base del período, porque los días
+ * de descanso se pagan íntegros (Arts. 69-72).
+ *
+ * No sustituye a la prima dominical (Art. 71): son conceptos distintos y se
+ * acumulan cuando el descanso trabajado cae en domingo.
+ *
+ * @param {number} salarioDiario
+ * @param {number} diasDescansoTrabajados
+ */
+function calcularPagoDescansoSemanal(salarioDiario, diasDescansoTrabajados) {
+  return parseFloat(((salarioDiario || 0) * 2 * (diasDescansoTrabajados || 0)).toFixed(2));
 }
 
 // ─── PREVISIÓN SOCIAL: DESGLOSE FISCAL SBC/ISR (Arts. 27 LSS, 93 LISR) ───────
@@ -1058,32 +1114,54 @@ function calcLiquidacion(p) {
   const EXENTO  = 'Exento hasta el tope (Art. 93 fr. XIII LISR)';
   const GRAVADO = 'Gravado — retención ordinaria de nómina';
 
-  // Vacaciones: proporcionales del año en curso + devengadas pendientes
+  // Vacaciones: proporcionales del año en curso + devengadas pendientes.
+  //
+  // Base: el salario DIARIO, no el SDI. Los Arts. 76, 80 y 87 se pagan sobre la
+  // cuota diaria; el salario integrado del Art. 84 es la base de las
+  // INDEMNIZACIONES (Art. 89), que aquí son la constitucional, los 20 días por
+  // año y la prima de antigüedad. Usar el SDI en las prestaciones ordinarias
+  // además era circular: el propio SDI ya lleva dentro el factor de aguinaldo
+  // y prima vacacional. También dejaba a la baja calculando distinto que a la
+  // nómina ordinaria, que sí paga la prima vacacional sobre el diario.
   const propVac = propVacDays(p.startDate, p.endDate, prest.vacDiasExtra);
   const vacPend = p.vacacionesPendientes || 0;
   const vacTotal = propVac + vacPend;
-  const vac = vacTotal * sdi;
+  const vac = vacTotal * daily;
   const pv  = vac * prest.primaVacPct;
 
   // Aguinaldo: año calendario actual; si es diciembre y ya fue pagado → $0
   const diasAg = p.aguinaldoPagado ? 0 : diasAguinaldoDevengados(p.startDate, p.endDate);
-  const ag = prest.aguinaldoDias * (diasAg / 365) * sdi;
+  const ag = prest.aguinaldoDias * (diasAg / 365) * daily;
 
   const ic            = INDEM_CONST_DAYS  * sdi;
   const veintePorAnio = DIAS_20_POR_ANIO  * frac * sdi;   // Art. 50 fracc. II LFT
   const pa            = PRIMA_ANTIG_DAYS  * frac * sdiCap;
   const sp            = (p.diasPendientes || 0) * daily;
+
+  // Salarios caídos (Art. 48 LFT): si el trabajador demanda y gana, corren
+  // desde la fecha del despido y hasta por 12 MESES; a partir de ahí, intereses
+  // del 2% mensual capitalizable sobre 15 meses de salario. No forman parte del
+  // finiquito ni se pagan al separar: son el costo de perder el juicio, y por
+  // eso sólo se estiman en la liquidación, que la plataforma presenta como
+  // REFERENCIA de a qué se está exponiendo el patrón.
+  //
+  // Se calculan sobre el salario diario (Art. 48 habla de "salarios vencidos",
+  // no de salario integrado) y son un ESCENARIO: van aparte del total, que
+  // sigue siendo lo exigible al momento de la baja.
+  const mesesCaidos    = Math.max(0, p.mesesSalariosCaidos != null ? p.mesesSalariosCaidos : 12);
+  const salariosCaidos = parseFloat((daily * 30 * mesesCaidos).toFixed(2));
+
   const total         = ic + veintePorAnio + pa + vac + pv + ag + sp;
 
   // Desglose de vacaciones (puede ser 1 o 2 filas)
   const itemsVac = vacPend > 0
     ? [
-        { name:'Vacaciones devengadas (años anteriores)', calc:`${vacPend} días × ${fmt(sdi)}`, amount: vacPend * sdi,
+        { name:'Vacaciones devengadas (años anteriores)', calc:`${vacPend} días × ${fmt(daily)}`, amount: vacPend * daily,
           fundamento:'Art. 76 LFT', periodo:`Ejercicios anteriores al ${formatDateShort(aniversario)}`, tratoFiscal: GRAVADO },
-        { name:'Vacaciones proporcionales (año en curso)', calc:`${propVac.toFixed(1)} días × ${fmt(sdi)}`, amount: propVac * sdi,
+        { name:'Vacaciones proporcionales (año en curso)', calc:`${propVac.toFixed(1)} días × ${fmt(daily)}`, amount: propVac * daily,
           fundamento:'Art. 76 LFT', periodo: periodoVacActual, tratoFiscal: GRAVADO },
       ]
-    : [{ name:'Vacaciones proporcionales', calc:`${propVac.toFixed(1)} días × ${fmt(sdi)}`, amount: vac,
+    : [{ name:'Vacaciones proporcionales', calc:`${propVac.toFixed(1)} días × ${fmt(daily)}`, amount: vac,
          fundamento:'Art. 76 LFT', periodo: periodoVacActual, tratoFiscal: GRAVADO }];
 
   const salarioIngresado = p.salario || p.monthlySalary;
@@ -1097,6 +1175,10 @@ function calcLiquidacion(p) {
     diasLaborados, diasEnAnio,
     salario: salarioIngresado, periodoSalario: p.periodoSalario || 'mensual',
     ic, veintePorAnio, pa, vac, pv, ag, sp,
+    // Escenario de juicio, FUERA de `total`: lo exigible al separar no incluye
+    // salarios caídos. Ver la nota de arriba.
+    salariosCaidos, mesesCaidos,
+    totalConSalariosCaidos: parseFloat((ic + veintePorAnio + pa + vac + pv + ag + sp + salariosCaidos).toFixed(2)),
     items:[
       { name:'Indemnización constitucional',
         calc:`${INDEM_CONST_DAYS} días × ${fmt(sdi)} SDI`,
@@ -1112,7 +1194,7 @@ function calcLiquidacion(p) {
         calc:`${fmt(vac)} × ${(prest.primaVacPct*100).toFixed(0)}%`,
         amount: pv, fundamento:'Art. 80 LFT', periodo: periodoVacActual, tratoFiscal: GRAVADO },
       { name:'Aguinaldo proporcional',
-        calc: p.aguinaldoPagado ? 'Ya pagado este año' : `${diasAg} días (${p.endDate.getFullYear()}) × ${fmt(sdi)} ÷ 365`,
+        calc: p.aguinaldoPagado ? 'Ya pagado este año' : `${prest.aguinaldoDias} días × ${diasAg}/365 × ${fmt(daily)}`,
         amount: ag, fundamento:'Art. 87 LFT', periodo: p.aguinaldoPagado ? 'Ya cubierto' : periodoAguinaldo, tratoFiscal: GRAVADO },
       { name:'Salarios pendientes de pago',
         calc:`${p.diasPendientes||0} días × ${fmt(daily)}`,
@@ -1163,16 +1245,18 @@ function calcFiniquito(p) {
   const EXENTO  = 'Exento hasta el tope (Art. 93 fr. XIII LISR)';
   const GRAVADO = 'Gravado — retención ordinaria de nómina';
 
-  // Vacaciones: proporcionales del año en curso + devengadas pendientes
+  // Vacaciones: proporcionales del año en curso + devengadas pendientes.
+  // Base: salario DIARIO (Arts. 76, 80 y 87) — ver la nota en calcLiquidacion.
+  // El SDI queda sólo para la prima de antigüedad, que sí es indemnización.
   const propVac  = propVacDays(p.startDate, p.endDate, prest.vacDiasExtra);
   const vacPend  = p.vacacionesPendientes || 0;
   const vacTotal = propVac + vacPend;
-  const vac = vacTotal * sdi;
+  const vac = vacTotal * daily;
   const pv  = vac * prest.primaVacPct;
 
   // Aguinaldo: año calendario actual; si es diciembre y ya fue pagado → $0
   const diasAg = p.aguinaldoPagado ? 0 : diasAguinaldoDevengados(p.startDate, p.endDate);
-  const ag = prest.aguinaldoDias * (diasAg / 365) * sdi;
+  const ag = prest.aguinaldoDias * (diasAg / 365) * daily;
 
   const pa = hasAntig ? PRIMA_ANTIG_DAYS * frac * sdiCap : 0;
   const sp = (p.diasPendientes || 0) * daily;
@@ -1180,12 +1264,12 @@ function calcFiniquito(p) {
 
   const itemsVacFin = vacPend > 0
     ? [
-        { name:'Vacaciones de años anteriores', calc:`${vacPend} días × ${fmt(sdi)}`, amount: vacPend * sdi,
+        { name:'Vacaciones de años anteriores', calc:`${vacPend} días × ${fmt(daily)}`, amount: vacPend * daily,
           fundamento:'Art. 76 LFT', periodo:`Ejercicios anteriores al ${formatDateShort(aniversario)}`, tratoFiscal: GRAVADO },
-        { name:'Vacaciones proporcionales año en curso', calc:`${propVac.toFixed(1)} días × ${fmt(sdi)}`, amount: propVac * sdi,
+        { name:'Vacaciones proporcionales año en curso', calc:`${propVac.toFixed(1)} días × ${fmt(daily)}`, amount: propVac * daily,
           fundamento:'Art. 76 LFT', periodo: periodoVacActual, tratoFiscal: GRAVADO },
       ]
-    : [{ name:'Vacaciones proporcionales', calc:`${propVac.toFixed(1)} días × ${fmt(sdi)}`, amount: vac,
+    : [{ name:'Vacaciones proporcionales', calc:`${propVac.toFixed(1)} días × ${fmt(daily)}`, amount: vac,
          fundamento:'Art. 76 LFT', periodo: periodoVacActual, tratoFiscal: GRAVADO }];
 
   const diasLaborados = daysBetween(p.startDate, p.endDate);
@@ -1203,7 +1287,7 @@ function calcFiniquito(p) {
         calc:`${fmt(vac)} × ${(prest.primaVacPct*100).toFixed(0)}%`,
         amount: pv, fundamento:'Art. 80 LFT', periodo: periodoVacActual, tratoFiscal: GRAVADO },
       { name:'Aguinaldo proporcional',
-        calc: p.aguinaldoPagado ? 'Ya pagado este año' : `${diasAg} días (${p.endDate.getFullYear()}) × ${fmt(sdi)} ÷ 365`,
+        calc: p.aguinaldoPagado ? 'Ya pagado este año' : `${prest.aguinaldoDias} días × ${diasAg}/365 × ${fmt(daily)}`,
         amount: ag, fundamento:'Art. 87 LFT', periodo: p.aguinaldoPagado ? 'Ya cubierto' : periodoAguinaldo, tratoFiscal: GRAVADO },
       { name:'Prima de antigüedad',
         calc: hasAntig

@@ -1272,6 +1272,17 @@ async function recalcularTodo(btn) {
   if (msg) { msg.textContent = 'Recalculando nómina…'; msg.style.display = ''; msg.className = ''; }
   try {
     const { data: periodo } = await _sbN().from('periodos_nomina').select('*').eq('id', _N.periodoActualId).single();
+    // Un período de aguinaldo NO es nómina ordinaria: sus recibos sólo llevan
+    // aguinaldo_prop y no cubren salario. Recalcularlo generaba 20 días de
+    // salario ordinario que las quincenas de diciembre ya pagaron y dejaba el
+    // aguinaldo fuera del neto. Se recalcula desde el módulo de Aguinaldo.
+    if (periodo?.tipo === 'aguinaldo') {
+      if (msg) {
+        msg.textContent = 'Este es un período de aguinaldo, no de nómina ordinaria: recalcularlo lo sustituiría por salario del 1 al 20 de diciembre. Vuelve a generarlo desde el módulo de Aguinaldo.';
+        msg.className = 'alert alert-warn';
+      }
+      return;
+    }
     // Regenerar solo los trabajadores que ya tienen recibo en este período
     // (no altera el conjunto: no agrega ni elimina trabajadores del período).
     const idsExistentes = (_N.recibos || []).map(r => r.trabajador_id);
@@ -2154,17 +2165,44 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
     ).toFixed(2));
 
     // Prima dominical: domingos efectivamente trabajados (Art. 71 LFT)
+    const _trabajado = (a) => ['asistencia','retardo','retardo_grave'].includes(a.tipo);
     const domingosTrab = asist.filter(a =>
-      ['asistencia','retardo','retardo_grave'].includes(a.tipo) &&
+      _trabajado(a) &&
       new Date(a.fecha + 'T00:00:00').getDay() === 0).length;
     const primaDom = calcularPrimaDominical(daily, domingosTrab, prest.primaDomPct);
 
     // Prima por día festivo oficial trabajado (Art. 75 LFT) — distinta de la
     // prima dominical: se paga cuando el trabajador labora en un descanso
-    // obligatorio del Art. 74 LFT (el flag lo pone registrar_checada()/la
-    // migración 15). El salario ordinario de ese día ya está en salBase.
-    const festivosTrab = asist.filter(a => a.trabajo_festivo).length;
+    // obligatorio del Art. 74 LFT. El salario ordinario de ese día ya está en
+    // salBase.
+    //
+    // La bandera `trabajo_festivo` sólo la escribe registrar_checada() (el
+    // checador). Quien captura la asistencia a mano nunca podía generarla, así
+    // que esta prestación era inalcanzable sin lector biométrico. Ahora también
+    // se deriva del calendario: un día que está en dias_festivos y se capturó
+    // como asistencia/retardo ES un festivo trabajado — marcarlo con el tipo
+    // `festivo` sigue significando "descanso obligatorio que no se laboró".
+    const _esFestivoDia = (fechaISO) =>
+      (typeof esFestivo === 'function' && !!esFestivo(fechaISO)) ||
+      esFestivoEmpresa(fechaISO, prest);
+    const _festivoTrabajado = (a) => a.trabajo_festivo || (_trabajado(a) && _esFestivoDia(a.fecha));
+    const festivosTrab = asist.filter(_festivoTrabajado).length;
     const primaFestivo = calcularPagoFestivo(daily, festivosTrab);
+
+    // Día de DESCANSO SEMANAL trabajado (Art. 73 LFT): además del salario que
+    // corresponde al descanso, se paga un salario doble por el servicio. Es el
+    // gemelo del Art. 75 y faltaba por completo: quien trabajaba su sábado o
+    // domingo sólo cobraba el día ordinario (y, si era domingo, la prima del
+    // 25% del Art. 71, que es un concepto distinto y no lo sustituye).
+    //
+    // Se excluyen los días que ya se pagaron como festivo trabajado: el día es
+    // uno solo y el doble no se cobra dos veces.
+    const _diasLab = diasLaborablesDe(t);
+    const descansosTrab = asist.filter(a =>
+      _trabajado(a) &&
+      !_diasLab.has(new Date(a.fecha + 'T00:00:00').getDay()) &&
+      !_festivoTrabajado(a)).length;
+    const pagoDescanso = calcularPagoDescansoSemanal(daily, descansosTrab);
 
     // Percepciones base
     const salBase   = parseFloat((daily * diasPagados).toFixed(2));
@@ -2215,7 +2253,7 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
     }
     const primaVacGoce = parseFloat((diasVacPeriodo * daily * prest.primaVacPct).toFixed(2));
 
-    const totalPerc = parseFloat((salBase + vales + bono + montoHE + primaDom + primaFestivo + otrasPrestacionesMonto + incapacidadMonto + primaVacGoce).toFixed(2));
+    const totalPerc = parseFloat((salBase + vales + bono + montoHE + primaDom + primaFestivo + pagoDescanso + otrasPrestacionesMonto + incapacidadMonto + primaVacGoce).toFixed(2));
 
     // Deducciones base
     const montoFaltas      = parseFloat((daily * faltas).toFixed(2));
@@ -2280,7 +2318,11 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
       montoHETriple:         parseFloat((he.triples * horaOrdinaria * factorTriple).toFixed(2)),
       primaDominical:        primaDom,
       domingosTrabajados:    domingosTrab,
-      primaFestivo,
+      // Art. 93 fr. I LISR exenta el 50% (tope 5 SMG/semana) tanto del tiempo
+      // extra como de "la prestación de servicios que se realice en los días
+      // de descanso": el festivo del Art. 75 y el descanso semanal del Art. 73
+      // comparten ese trato, así que entran juntos a la misma base.
+      primaFestivo:          parseFloat((primaFestivo + pagoDescanso).toFixed(2)),
       primaVacacional:       primaVacGoce,
       previsionSocialExenta: prestacionesExento,
       diasPeriodo:           diasPagados,
@@ -2304,7 +2346,7 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
     // remuneración total, no la base de ISR: va sobre lo devengado.
     const imssPatronal = typeof calcIMSSPatronal === 'function'
       ? calcIMSSPatronal(sbcDiarioIMSS, diasCotizados, UMA_DIARIA_2026,
-                         CTX.empresa.prima_riesgo_pct, t.smg_zone || 'general').total
+                         CTX.empresa.prima_riesgo_pct, t.smg_zone || 'general', diasPagados).total
       : 0;
     const isnPeriodo   = parseFloat((percDevengadas * (parseFloat(CTX.empresa.isn_pct) || 0)).toFixed(2));
 
@@ -2332,7 +2374,13 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
       // viene neta de exenciones y dejaría un margen de descuento artificial).
       const { aplicados } = calcularDescuentosPeriodo(
         descuentosTrab, percDevengadas, diasPagados, smgDiarioVigente, UMA_DIARIA_2026,
-        imss + isrNeto);   // el piso del mínimo se mide sobre el neto
+        imss + isrNeto,    // el piso del mínimo se mide sobre el neto
+        // Días base de las modalidades proporcionales al tiempo (el factor VSM
+        // del INFONAVIT): los efectivamente devengados. Se calculaban sobre
+        // diasPagados, así que a quien faltó se le descontaba la cuota de días
+        // que no cobró. El piso del Art. 110 sigue midiéndose sobre los días
+        // del período completo, que es lo más protector para el trabajador.
+        diasCotizados);
       for (const a of aplicados) {
         const tipo = a.descuento.tipo;
         if (tipo === 'infonavit') infonavitDescuento += a.montoAplicado;
@@ -2414,6 +2462,14 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
       monto_horas_extra:    montoHE,
       prima_dominical:      primaDom,
       prima_festivo:        primaFestivo,
+      dias_festivo_trab:    festivosTrab,
+      // Art. 73 LFT — salario doble por el servicio en día de descanso semanal
+      pago_descanso:        pagoDescanso,
+      dias_descanso_trab:   descansosTrab,
+      // Previsión social del período (premios, ayudas): entraba a
+      // total_percepciones pero no tenía columna propia, así que el recibo
+      // impreso no podía desglosarla y sus tablas no cuadraban.
+      otras_prestaciones:   otrasPrestacionesMonto,
       prima_vacacional:     primaVacGoce,
       vales_despensa:       vales,
       bonos:                bono,
@@ -2471,8 +2527,20 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
     .from('recibos_nomina')
     .upsert(recibos, { onConflict: 'trabajador_id,periodo_id' });
   if (error) {
+    // Tolerancia: si la migración 52 no está aplicada, reintentar sin las
+    // columnas del Art. 73 y del desglose de previsión social. El cálculo del
+    // neto ya es correcto (van dentro de total_percepciones); lo único que se
+    // pierde es el desglose que imprime el recibo.
+    if (/pago_descanso|dias_descanso_trab|dias_festivo_trab|otras_prestaciones/i.test(error.message || '')) {
+      console.warn('Columnas de la migración 52 no existen — aplica 52_migration_descanso_trabajado.sql. Los importes son correctos; el recibo no podrá desglosarlos.');
+      const sin52 = recibos.map(({ pago_descanso, dias_descanso_trab, dias_festivo_trab,
+        otras_prestaciones, ...resto }) => resto);
+      const { error: err52 } = await _sbN()
+        .from('recibos_nomina')
+        .upsert(sin52, { onConflict: 'trabajador_id,periodo_id' });
+      if (err52) throw err52;
     // Tolerancia: si la migración 35 no está aplicada, reintentar sin las columnas de pago mixto
-    if (/horas_extra_(dobles|triples)|percepciones_(exentas|gravadas)|exenciones_detalle|dias_(incapacidad|paternidad)|incapacidad_detalle/i.test(error.message || '')) {
+    } else if (/horas_extra_(dobles|triples)|percepciones_(exentas|gravadas)|exenciones_detalle|dias_(incapacidad|paternidad)|incapacidad_detalle/i.test(error.message || '')) {
       console.warn('Columnas de las migraciones 49/50 no existen — aplícalas. Los cálculos ya son correctos; solo no se guarda el desglose.');
       const sin49 = recibos.map(({ horas_extra_dobles, horas_extra_triples,
         percepciones_exentas, percepciones_gravadas, exenciones_detalle,
@@ -3124,13 +3192,21 @@ async function _generarReciboNominaBlob(reciboId) {
   if (parseFloat(recibo.aguinaldo_prop||0) > 0)         percRows.push(['Aguinaldo proporcional', 'Art. 87 LFT', fmt(recibo.aguinaldo_prop)]);
   if (parseFloat(recibo.monto_horas_extra||0) > 0)      percRows.push(['Horas extra', _detalleHorasExtra(recibo), fmt(recibo.monto_horas_extra)]);
   if (parseFloat(recibo.prima_dominical||0) > 0)        percRows.push(['Prima dominical', 'Art. 71 LFT', fmt(recibo.prima_dominical)]);
-  if (parseFloat(recibo.prima_festivo||0) > 0)          percRows.push(['Prima por día festivo trabajado', 'Art. 75 LFT', fmt(recibo.prima_festivo)]);
+  if (parseFloat(recibo.prima_festivo||0) > 0)          percRows.push(['Prima por día festivo trabajado', `${recibo.dias_festivo_trab || ''} ${recibo.dias_festivo_trab ? `días x ${fmt(daily)} x 2  ` : ''}Art. 75 LFT`.trim(), fmt(recibo.prima_festivo)]);
+  if (parseFloat(recibo.pago_descanso||0) > 0)          percRows.push(['Descanso semanal trabajado', `${recibo.dias_descanso_trab || ''} ${recibo.dias_descanso_trab ? `días x ${fmt(daily)} x 2  ` : ''}Art. 73 LFT`.trim(), fmt(recibo.pago_descanso)]);
   if (parseFloat(recibo.vales_despensa||0) > 0)         percRows.push(['Vales de despensa', _detalleVales(recibo), fmt(recibo.vales_despensa)]);
-  (Array.isArray(recibo.prestaciones_detalle) ? recibo.prestaciones_detalle : [])
-    .filter(p => ['premio_puntualidad','premio_asistencia','ayuda_transporte','otro'].includes(p.tipo) && parseFloat(p.montoAplicado||0) > 0)
-    .forEach(p => percRows.push([_labelPrestacion(p.tipo), `Exento ISR ${fmt(p.exentoISR||0)} · Gravado ${fmt(p.gravadoISR||0)}`, fmt(p.montoAplicado)]));
+  const _psFilas = (Array.isArray(recibo.prestaciones_detalle) ? recibo.prestaciones_detalle : [])
+    .filter(p => ['premio_puntualidad','premio_asistencia','ayuda_transporte','otro'].includes(p.tipo) && parseFloat(p.montoAplicado||0) > 0);
+  _psFilas.forEach(p => percRows.push([_labelPrestacion(p.tipo), `Exento ISR ${fmt(p.exentoISR||0)} · Gravado ${fmt(p.gravadoISR||0)}`, fmt(p.montoAplicado)]));
+  // Respaldo si el recibo se guardó sin el detalle: sin este renglón la tabla
+  // no suma lo que declara el subtotal.
+  if (!_psFilas.length && parseFloat(recibo.otras_prestaciones||0) > 0)
+    percRows.push(['Previsión social', 'Art. 93 fr. VIII LISR', fmt(recibo.otras_prestaciones)]);
   if (parseFloat(recibo.bonos||0) > 0)                  percRows.push(['Bono adicional', 'Periodo', fmt(recibo.bonos)]);
-  if (parseFloat(recibo.otros_ingresos||0) > 0)         percRows.push(['Otros ingresos', '—', fmt(recibo.otros_ingresos)]);
+  if (parseFloat(recibo.otros_ingresos||0) > 0)         percRows.push([
+    parseFloat(recibo.dias_incapacidad||0) > 0 ? 'Incapacidad a cargo del patrón' : 'Otros ingresos',
+    parseFloat(recibo.dias_incapacidad||0) > 0 ? 'Primeros 3 días  Art. 42 fr. II LFT / 96 LSS' : '—',
+    fmt(recibo.otros_ingresos)]);
   doc.autoTable({
     startY: y, margin: { left:ml, right:mr },
     head: [['PERCEPCIONES','Calculo','Importe']],
@@ -3152,6 +3228,12 @@ async function _generarReciboNominaBlob(reciboId) {
   if (parseFloat(recibo.monto_permiso_sin||0) > 0)      dedRows.push(['Desc. permiso sin goce', `${recibo.dias_permiso_sin} dias`, `-${fmt(recibo.monto_permiso_sin)}`]);
   if (parseFloat(recibo.cuota_imss||0) > 0)             dedRows.push(['Cuota IMSS obrero', _detalleIMSSObrero(recibo), `-${fmt(recibo.cuota_imss)}`]);
   if (parseFloat(recibo.isr_retenido||0) > 0)           dedRows.push(['ISR retenido', 'Art. 96 LISR 2026', `-${fmt(recibo.isr_retenido)}`]);
+  // Ajuste anual (Art. 97 LISR): ya está sumado en total_deducciones, así que
+  // sin renglón el recibo de diciembre no cuadra. Puede ir a cargo o a favor.
+  const _ajusteAnual = parseFloat(recibo.ajuste_anual_isr||0);
+  if (_ajusteAnual !== 0)                               dedRows.push([
+    _ajusteAnual > 0 ? 'Ajuste anual de ISR (a cargo)' : 'Ajuste anual de ISR (a favor)',
+    'Art. 97 LISR', `${_ajusteAnual > 0 ? '-' : '+'}${fmt(Math.abs(_ajusteAnual))}`]);
   if (parseFloat(recibo.fondo_ahorro_obrero||0) > 0)    dedRows.push(['Fondo de ahorro obrero', 'Art. 110 fr. IV LFT', `-${fmt(recibo.fondo_ahorro_obrero)}`]);
   if (parseFloat(recibo.prestamo_empresa||0) > 0)       dedRows.push(['Prestamo empresa', 'Art. 110 fr. I LFT', `-${fmt(recibo.prestamo_empresa)}`]);
   if (parseFloat(recibo.infonavit_descuento||0) > 0)    dedRows.push(['INFONAVIT', 'Art. 97 Ley INFONAVIT', `-${fmt(recibo.infonavit_descuento)}`]);
@@ -3189,12 +3271,15 @@ async function _generarReciboNominaBlob(reciboId) {
   ck(24);
   doc.autoTable({
     startY: y, margin: { left:ml, right:mr },
-    head: [['Acumulado del año','Percibido','ISR retenido','IMSS obrero']],
+    head: [[recibo.acum_percepciones != null ? 'Acumulado del ejercicio' : 'Importes de este período',
+            'Percibido','ISR retenido','IMSS obrero']],
     body: [[
-      new Date().getFullYear().toString(),
-      fmt(recibo.acum_percepciones || recibo.total_percepciones),
-      fmt(recibo.acum_isr || recibo.isr_retenido),
-      fmt(recibo.cuota_imss),
+      recibo.acum_percepciones != null
+        ? String(recibo.acum_anio || new Date(p.fecha_fin + 'T00:00:00').getFullYear())
+        : `${formatDateShort(p.fecha_inicio)} – ${formatDateShort(p.fecha_fin)}`,
+      fmt(recibo.acum_percepciones ?? recibo.total_percepciones),
+      fmt(recibo.acum_isr         ?? recibo.isr_retenido),
+      fmt(recibo.acum_imss        ?? recibo.cuota_imss),
     ]],
     styles: { fontSize:8, cellPadding:2.5, textColor:[100,100,100] },
     headStyles: { fillColor:[70,70,90], textColor:[200,200,210], fontStyle:'bold', fontSize:7.5 },
@@ -3245,5 +3330,48 @@ window._getNominaData = async (reciboId) => {
       .eq('id', reciboId).single(),
     Promise.resolve(CTX.empresa),
   ]);
+  if (recibo) await _adjuntarAcumuladoEjercicio(recibo);
   return { recibo, empresa };
 };
+
+/**
+ * Acumulado del ejercicio del mismo trabajador hasta este período, inclusive.
+ *
+ * El recibo y la vista de detalle imprimían un bloque rotulado "Acumulado del
+ * año" que se caía siempre a los importes del período: las columnas acum_* no
+ * existen en ninguna migración y nadie las llenaba. Un documento firmado no
+ * puede declarar como acumulado anual una cifra quincenal.
+ *
+ * Se suman los recibos de los períodos del mismo año calendario cuya fecha de
+ * fin no rebasa la de éste. Si la consulta falla, se dejan las claves sin
+ * definir: el PDF y la vista ya distinguen ese caso y rotulan "este período".
+ */
+async function _adjuntarAcumuladoEjercicio(recibo) {
+  const finISO = recibo.periodos_nomina?.fecha_fin;
+  if (!finISO || !recibo.trabajador_id) return;
+  const anio = finISO.slice(0, 4);
+
+  const { data: periodos, error: errP } = await _sbN()
+    .from('periodos_nomina')
+    .select('id')
+    .eq('empresa_id', CTX.empresa.id)
+    .gte('fecha_fin', `${anio}-01-01`)
+    .lte('fecha_fin', finISO);
+  if (errP || !periodos?.length) return;
+
+  const { data: previos, error: errR } = await _sbN()
+    .from('recibos_nomina')
+    .select('total_percepciones, isr_retenido, ajuste_anual_isr, cuota_imss')
+    .eq('trabajador_id', recibo.trabajador_id)
+    .in('periodo_id', periodos.map(p => p.id));
+  if (errR || !previos?.length) return;
+
+  const suma = (campo) => parseFloat(
+    previos.reduce((s, r) => s + (parseFloat(r[campo]) || 0), 0).toFixed(2));
+
+  recibo.acum_anio         = parseInt(anio);
+  recibo.acum_percepciones = suma('total_percepciones');
+  // El ajuste del Art. 97 forma parte del ISR del ejercicio, no es un concepto aparte.
+  recibo.acum_isr          = parseFloat((suma('isr_retenido') + suma('ajuste_anual_isr')).toFixed(2));
+  recibo.acum_imss         = suma('cuota_imss');
+}

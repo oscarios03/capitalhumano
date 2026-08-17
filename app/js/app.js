@@ -65,6 +65,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   // (reportes_bug.js). El candado real es RLS (migración 37).
   if (typeof initReporteBug === 'function') initReporteBug();
 
+  // Fase beta: telemetría de uso — sesiones, vistas y fricción (uso.js,
+  // migración 51). Es best-effort: si la migración no está aplicada, falla en
+  // silencio y la app sigue igual.
+  if (typeof initUso === 'function') initUso();
+
   // Multiempresa: mostrar switcher si tiene más de una empresa
   getEmpresasUsuario().then(list => {
     if (list.length > 1) {
@@ -168,16 +173,28 @@ function _renderRoute(route, param) {
   // Gate central de plan: si la ruta requiere una feature no incluida,
   // se muestra la vista bloqueada (el enforcement real son los triggers)
   const feat = ROUTE_FEATURE[route];
-  if (feat && !puedeUsar(feat)) { main.innerHTML = htmlVistaBloqueada(feat); return; }
+  if (feat && !puedeUsar(feat)) {
+    // Topar con el candado del plan es la fricción que más interesa medir en
+    // la beta: es la única señal de "quiso usar esto y no pudo" (uso.js).
+    if (typeof usoFriccion === 'function') usoFriccion('plan_bloqueado', route, { feature: feat });
+    main.innerHTML = htmlVistaBloqueada(feat); return;
+  }
 
   // Gate central de rol: idem, pero por rol del usuario (el enforcement real
   // son las políticas RLS de la migración 33)
   if (typeof puedeVerRuta === 'function' && !puedeVerRuta(route)) {
+    if (typeof usoFriccion === 'function') usoFriccion('rol_bloqueado', route);
     main.innerHTML = htmlRutaBloqueadaPorRol(route); return;
   }
 
   const fn = views[route];
-  if (fn) fn(); else main.innerHTML = `<div class="empty-state"><div class="empty-state-icon"><svg class="ic"><use href="#i-search"></use></svg></div><p>Vista no encontrada</p></div>`;
+  if (fn) {
+    if (typeof usoVista === 'function') usoVista(route, param ? { con_param: true } : null);
+    fn();
+  } else {
+    if (typeof usoFriccion === 'function') usoFriccion('ruta_inexistente', route);
+    main.innerHTML = `<div class="empty-state"><div class="empty-state-icon"><svg class="ic"><use href="#i-search"></use></svg></div><p>Vista no encontrada</p></div>`;
+  }
 }
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
@@ -196,6 +213,9 @@ async function busquedaGlobal(q) {
     try {
       const lista = await db.getTrabajadores({ search: q.trim() });
       if (!lista.length) {
+        // Solo la longitud de lo buscado, nunca el término: es el nombre de una
+        // persona (uso.js, migración 51).
+        if (typeof usoFriccion === 'function') usoFriccion('busqueda_vacia', 'busqueda', { largo: q.trim().length });
         box.innerHTML = `<div class="global-result-item" style="color:var(--text-muted);cursor:default;">Sin resultados</div>`;
       } else {
         box.innerHTML = lista.slice(0, 8).map(t => `

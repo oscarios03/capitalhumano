@@ -100,13 +100,44 @@ async function generarReciboNominaBlob(reciboId) {
   if (parseFloat(recibo.prima_dominical||0) > 0)
     percRows.push(['Prima dominical', 'Art. 71 LFT', fmt(recibo.prima_dominical)]);
   if (parseFloat(recibo.prima_festivo||0) > 0)
-    percRows.push(['Prima por día festivo trabajado', 'Art. 75 LFT', fmt(recibo.prima_festivo)]);
+    percRows.push(['Prima por día festivo trabajado',
+      recibo.dias_festivo_trab ? `${recibo.dias_festivo_trab} días × ${fmt(daily)} × 2 — Art. 75 LFT` : 'Art. 75 LFT',
+      fmt(recibo.prima_festivo)]);
+  // Art. 73 LFT — salario doble por laborar en el día de descanso semanal
+  if (parseFloat(recibo.pago_descanso||0) > 0)
+    percRows.push(['Descanso semanal trabajado',
+      recibo.dias_descanso_trab ? `${recibo.dias_descanso_trab} días × ${fmt(daily)} × 2 — Art. 73 LFT` : 'Art. 73 LFT',
+      fmt(recibo.pago_descanso)]);
+  // Prima vacacional de los días gozados en el período. Entraba al subtotal
+  // pero no tenía renglón: la tabla no sumaba lo que declaraba abajo.
+  if (parseFloat(recibo.prima_vacacional||0) > 0)
+    percRows.push(['Prima vacacional', 'Art. 80 LFT', fmt(recibo.prima_vacacional)]);
+  if (parseFloat(recibo.aguinaldo_prop||0) > 0)
+    percRows.push(['Aguinaldo proporcional', 'Art. 87 LFT', fmt(recibo.aguinaldo_prop)]);
   if (parseFloat(recibo.vales_despensa||0) > 0)
     percRows.push(['Vales de despensa', 'Prestación', fmt(recibo.vales_despensa)]);
   if (parseFloat(recibo.bonos||0) > 0)
     percRows.push(['Bono / Comisión', 'Período', fmt(recibo.bonos)]);
+  // Previsión social: un renglón por prestación (premio de puntualidad, ayuda
+  // de transporte…). Se excluyen vales y fondo de ahorro, que ya tienen su
+  // propio renglón —el fondo como deducción— y se duplicarían.
+  const _psImpresa = (Array.isArray(recibo.prestaciones_detalle) ? recibo.prestaciones_detalle : [])
+    .filter(p => !['vales_despensa','fondo_ahorro'].includes(p.tipo));
+  let _psSuma = 0;
+  _psImpresa.forEach(p => {
+    const monto = parseFloat(p.montoAplicado ?? p.montoPeriodo ?? 0);
+    if (monto > 0) { _psSuma += monto; percRows.push([_labelPrestacion(p.tipo), 'Previsión social — Art. 93 fr. VIII LISR', fmt(monto)]); }
+  });
+  // Respaldo si el recibo se generó sin el detalle (migración 18 sin aplicar):
+  // se imprime el total para que la tabla siga cuadrando.
+  const _psTotal = parseFloat(recibo.otras_prestaciones||0);
+  if (_psTotal > 0 && _psSuma <= 0)
+    percRows.push(['Previsión social', 'Art. 93 fr. VIII LISR', fmt(_psTotal)]);
   if (parseFloat(recibo.otros_ingresos||0) > 0)
-    percRows.push(['Otros ingresos', '—', fmt(recibo.otros_ingresos)]);
+    percRows.push([
+      parseFloat(recibo.dias_incapacidad||0) > 0 ? 'Incapacidad a cargo del patrón' : 'Otros ingresos',
+      parseFloat(recibo.dias_incapacidad||0) > 0 ? 'Primeros 3 días — Art. 42 fr. II LFT / 96 LSS' : '—',
+      fmt(recibo.otros_ingresos)]);
 
   doc.autoTable({
     startY: y, margin:{ left:ml, right:mr },
@@ -134,6 +165,15 @@ async function generarReciboNominaBlob(reciboId) {
     dedRows.push(['Cuota IMSS obrero', _detalleIMSSObrero(recibo), `-${fmt(recibo.cuota_imss)}`]);
   if (parseFloat(recibo.isr_retenido||0) > 0)
     dedRows.push(['ISR retenido', 'Art. 96 LISR 2026', `-${fmt(recibo.isr_retenido)}`]);
+  // Ajuste anual del Art. 97 LISR: entra a total_deducciones desde
+  // ajuste_anual.js, así que sin este renglón el recibo de diciembre no cuadra.
+  // Puede ser a cargo (positivo) o a favor del trabajador (negativo).
+  const _ajuste = parseFloat(recibo.ajuste_anual_isr||0);
+  if (_ajuste !== 0)
+    dedRows.push([
+      _ajuste > 0 ? 'Ajuste anual de ISR (a cargo)' : 'Ajuste anual de ISR (a favor)',
+      'Art. 97 LISR',
+      `${_ajuste > 0 ? '-' : '+'}${fmt(Math.abs(_ajuste))}`]);
   if (parseFloat(recibo.fondo_ahorro_obrero||0) > 0)
     dedRows.push(['Fondo de ahorro obrero', 'Art. 110 fr. IV LFT', `-${fmt(recibo.fondo_ahorro_obrero)}`]);
   if (parseFloat(recibo.prestamo_empresa||0) > 0)
@@ -176,15 +216,23 @@ async function generarReciboNominaBlob(reciboId) {
   y += 30;
 
   // ── 6. ACUMULADOS AÑO ────────────────────────────────────────────────────
+  // El acumulado del ejercicio lo calcula _getNominaData sumando los recibos
+  // anteriores del mismo trabajador. Antes se caía siempre al importe de ESTE
+  // período —las columnas acum_* nunca han existido— y el recibo declaraba
+  // como acumulado anual una cifra quincenal. La vista en pantalla ya avisaba
+  // de ello; el documento firmado, no.
+  const _hayAcum = recibo.acum_percepciones != null;
   ck(28);
   doc.autoTable({
     startY: y, margin:{ left:ml, right:mr },
-    head:[['Acumulado del año','Percibido','ISR retenido','IMSS obrero']],
+    head:[[_hayAcum ? 'Acumulado del ejercicio' : 'Importes de este período',
+           'Percibido','ISR retenido','IMSS obrero']],
     body: [[
-      new Date().getFullYear().toString(),
-      fmt(recibo.acum_percepciones || recibo.total_percepciones),
-      fmt(recibo.acum_isr || recibo.isr_retenido),
-      fmt(recibo.cuota_imss),
+      _hayAcum ? String(recibo.acum_anio || new Date(p.fecha_fin + 'T00:00:00').getFullYear())
+               : `${formatDateShort(p.fecha_inicio)} – ${formatDateShort(p.fecha_fin)}`,
+      fmt(_hayAcum ? recibo.acum_percepciones : recibo.total_percepciones),
+      fmt(_hayAcum ? recibo.acum_isr         : recibo.isr_retenido),
+      fmt(_hayAcum ? recibo.acum_imss        : recibo.cuota_imss),
     ]],
     styles:{ fontSize:8, cellPadding:2.5, textColor:[100,100,100] },
     headStyles:{ fillColor:[70,70,90], textColor:[200,200,210], fontStyle:'bold', fontSize:7.5 },
@@ -2808,8 +2856,11 @@ function generateActaPDF(acta, empresa, trab, sucursal = null, opts = {}) {
 // ═══════════════════════════════════════════════════════════════════════════
 //  CONSTANCIA DE VACACIONES (Art. 81 LFT)
 //  Entrada: generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal)
-//  datos = { solicitud, antiguedadAnios, diasCorresponden, diasGozados,
-//            saldo, vigenciaIni, vigenciaFin } — ver vacaciones.js
+//  datos = { solicitud, antiguedadAnios, diasCorresponden, diasDevengados,
+//            diasGozados, saldo, vigenciaIni, vigenciaFin,
+//            arrastre } — ver vacaciones.js
+//  arrastre = { vigente, prescrito, ciclos[] } | null — opcional; si viene, se
+//  imprime el bloque de días pendientes de ciclos anteriores.
 // ═══════════════════════════════════════════════════════════════════════════
 function generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal = null) {
   empresa = resolveUbicacion(empresa, sucursal);
@@ -2848,21 +2899,78 @@ function generateConstanciaVacacionesPDF(empresa, trab, datos, sucursal = null) 
       ['Antiguedad', `${datos.antiguedadAnios}° año de servicio`],
       ['Vigencia de este periodo', `${npDate(datos.vigenciaIni + 'T00:00:00')} al ${npDate(datos.vigenciaFin + 'T00:00:00')}`],
       ['Días que corresponden (Art. 76 LFT)', `${datos.diasCorresponden} dias`],
+      // Etiqueta y valor cortos a propósito: con el texto largo esta fila
+      // ocupaba dos renglones y empujaba las firmas a una segunda hoja.
+      datos.diasDevengados != null &&
+        ['Días devengados al inicio', `${datos.diasDevengados} dias (proporcional)`],
       ['Días gozados en este periodo', `${datos.diasGozados} dias`],
-      ['Saldo pendiente', `${datos.saldo} dias`],
+      ['Saldo del periodo', `${datos.saldo} dias`],
       ['Fechas de este disfrute', `${npDate(s.fecha_inicio + 'T00:00:00')} al ${npDate(s.fecha_fin + 'T00:00:00')} (${s.dias} días habiles)`],
       parseFloat(s.prima_vacacional || 0) > 0 && ['Prima vacacional (Art. 80 LFT, min. 25%)', fmt(s.prima_vacacional)],
     ].filter(Boolean),
-    styles:{ fontSize:8.5, cellPadding:3, textColor:[40,40,40] },
+    // cellPadding 2.3 y no 3: con la fila de días devengados la tabla creció y
+    // empujaba las firmas a una segunda hoja, dejándola sólo con las rúbricas.
+    styles:{ fontSize:8.5, cellPadding:2.3, textColor:[40,40,40] },
     alternateRowStyles:{ fillColor:[248,248,252] },
     columnStyles:{ 0:{ fontStyle:'bold', cellWidth:75 } },
     theme:'grid'
   });
-  y = doc.lastAutoTable.finalY + 10;
+  y = doc.lastAutoTable.finalY + 8;
 
+  // El texto operativo del Art. 81 va inmediatamente después del periodo en
+  // foco, antes del anexo: es lo que la constancia declara, y así la página 1
+  // se sostiene sola aunque el anexo se vaya a la siguiente hoja.
   doc.setFont('Roboto','normal'); doc.setFontSize(9.5); doc.setTextColor(30,30,30);
   const texto = `Por medio de la presente, ${empresa.nombre} hace constar al C. ${trab.nombre} su antigüedad y, de acuerdo con ella, el periodo de vacaciones que le corresponde conforme al artículo 76 de la Ley Federal del Trabajo, así como la fecha en que deberá disfrutarlo.`;
   const tl = doc.splitTextToSize(texto, tw); doc.text(tl, ml, y); y += tl.length * 5.2 + 14;
+
+  // Anexo de arrastre. Va SEPARADO del periodo en foco a propósito: el Art. 81
+  // pide constancia del periodo que corresponde por la antigüedad, y eso es la
+  // tabla de arriba. Esto la complementa dejando por escrito —y firmado por el
+  // trabajador— cuántos días de ciclos anteriores se le reconocían a esta
+  // fecha, que es justo lo que el patrón necesita poder probar después
+  // (Arts. 784 y 804-805 LFT).
+  const arr = datos.arrastre;
+  if (arr && (arr.vigente > 0 || arr.prescrito > 0)) {
+    // Si el anexo NO cabe junto con las firmas, se salta de página entero en
+    // vez de partirse: así la última hoja nunca queda sólo con las rúbricas,
+    // que en un documento firmado es justo lo que no se quiere.
+    const filas    = (arr.ciclos || []).length + 1 + (arr.prescrito > 0 ? 2 : 1);
+    const altoAnexo = 6 + filas * 6.6 + 14;
+    if (y + altoAnexo + 60 > ph - 20) { doc.addPage(); y = 25; }
+    doc.setFont('Roboto','bold'); doc.setFontSize(8.5); doc.setTextColor(50,50,50);
+    doc.text('DÍAS PENDIENTES DE CICLOS ANTERIORES', ml, y); y += 6;
+
+    const pie = [['', 'Total exigible', `${arr.vigente} dias`, '', '']];
+    if (arr.prescrito > 0) pie.push(['', 'Prescrito (Art. 516)', `${arr.prescrito} dias`, '', '']);
+
+    doc.autoTable({
+      startY: y, margin:{ left:ml, right:mr },
+      head: [['Año', 'Periodo', 'Pendientes', 'Limite Art. 81', 'Prescribe Art. 516']],
+      body: (arr.ciclos || []).map(c => [
+        `${c.anio}°`,
+        `${npDate(c.desde + 'T00:00:00')} al ${npDate(c.hasta + 'T00:00:00')}`,
+        `${c.pendiente} dias`,
+        npDate(c.limiteArt81 + 'T00:00:00'),
+        npDate(c.prescribeArt516 + 'T00:00:00') + (c.prescrito ? ' (prescrito)' : ''),
+      ]),
+      foot: pie,
+      // Compacto a propósito: este bloque es un anexo al periodo en foco y no
+      // debe empujar las firmas a una hoja aparte, que dejaría una página de
+      // firmas huérfana en un documento que se firma.
+      styles:{ fontSize:7.5, cellPadding:1.9, textColor:[40,40,40] },
+      headStyles:{ fillColor:[15,36,56], textColor:[255,255,255], fontSize:7.5 },
+      footStyles:{ fillColor:[240,240,245], textColor:[40,40,40], fontStyle:'bold', fontSize:7.5 },
+      alternateRowStyles:{ fillColor:[248,248,252] },
+      columnStyles:{ 0:{ cellWidth:10 }, 2:{ fontStyle:'bold' } },
+      theme:'grid'
+    });
+    y = doc.lastAutoTable.finalY + 5;
+
+    doc.setFont('Roboto','normal'); doc.setFontSize(7.5); doc.setTextColor(90,90,90);
+    const nota = `El limite del Art. 81 LFT es la fecha en que el patrón debe haber otorgado las vacaciones del ciclo; no extingue el derecho.${arr.prescrito > 0 ? ' Los dias prescritos se hacen constar para dejar registro completo, sin que implique reconocimiento de adeudo.' : ''}`;
+    const nl = doc.splitTextToSize(nota, tw); doc.text(nl, ml, y); y += nl.length * 3.6 + 6;
+  }
 
   if (y + 60 > ph - 20) { doc.addPage(); y = 25; }
   y = pdfSignatures(doc, `${empresa.nombre}${empresa.representante ? '\n' + empresa.representante : ''}`, `${trab.nombre}\n${trab.puesto||''}`, y, ml, mr);
