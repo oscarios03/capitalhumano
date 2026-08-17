@@ -317,8 +317,12 @@ BEGIN
   END LOOP;
 
   -- uso_eventos aporta su propia etiqueta (sesion/vista/accion/friccion/error)
+  -- El `::text` NO es decorativo: sin él el literal llega sin tipo, Postgres
+  -- resuelve `||` como array||array en vez de array||elemento e intenta parsear
+  -- la cadena como literal de arreglo ("malformed array literal"). Los appends
+  -- del bucle de arriba se salvan porque format() ya devuelve text.
   partes := partes ||
-    'SELECT empresa_id, (creado_en AT TIME ZONE ''America/Mexico_City'')::date AS dia, evento AS accion FROM public.uso_eventos';
+    'SELECT empresa_id, (creado_en AT TIME ZONE ''America/Mexico_City'')::date AS dia, evento AS accion FROM public.uso_eventos'::text;
 
   sql_view := format(
     'CREATE OR REPLACE VIEW public.v_uso_diario %s AS
