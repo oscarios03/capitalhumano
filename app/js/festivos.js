@@ -6,7 +6,8 @@
 
 // ── Caché en memoria ──────────────────────────────────────────────────────
 let _festivosCache      = null;  // Map fecha(YYYY-MM-DD) -> registro dias_festivos
-let _configValoresCache = null;  // { clave: valor }
+let _configValoresCache = null;  // { clave: {valor, vigencia_desde} }
+let _configValoresIntentado = false;  // ¿hubo ya al menos un intento de carga?
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  CONFIG_VALORES (UMA / salarios mínimos — nunca hardcodear)
@@ -14,11 +15,25 @@ let _configValoresCache = null;  // { clave: valor }
 async function cargarConfigValores(forzar = false) {
   if (_configValoresCache && !forzar) return _configValoresCache;
 
-  const { data, error } = await window.supabase
-    .from('config_valores')
-    .select('clave, valor, vigencia_desde')
-    .lte('vigencia_desde', new Date().toISOString().slice(0, 10))
-    .order('vigencia_desde', { ascending: false });
+  // Salir por donde se salga, ya hubo intento. vigencias.js sólo debe decir
+  // "todavía se están cargando" mientras NO se haya intentado nunca; si no,
+  // un fallo deja la app pidiendo recargar la página indefinidamente.
+  _configValoresIntentado = true;
+
+  let data = null, error = null;
+  try {
+    ({ data, error } = await window.supabase
+      .from('config_valores')
+      .select('clave, valor, vigencia_desde')
+      .lte('vigencia_desde', new Date().toISOString().slice(0, 10))
+      .order('vigencia_desde', { ascending: false }));
+  } catch (e) {
+    // Fallo de red, no de esquema: NO se cachea {} para que la siguiente
+    // llamada reintente. Mientras tanto vigencias.js usa su tabla local
+    // indexada por año, que es un respaldo seguro.
+    console.warn('config_valores: no se pudo consultar:', e.message);
+    return {};
+  }
 
   if (error) {
     console.warn('config_valores no disponible (¿falta la migración 15?):', error.message);
@@ -59,7 +74,10 @@ function getConfigValor(clave, fallback) {
  *   `undefined` si el caché todavía no se ha cargado.
  */
 function getConfigValorVigencia(clave) {
-  if (!_configValoresCache) return undefined;
+  // Un intento fallido cuenta como "no configurado", no como "cargando": así
+  // el cálculo cae al respaldo local por año en vez de bloquearse pidiendo
+  // recargar la página, que no arreglaba nada.
+  if (!_configValoresCache) return _configValoresIntentado ? null : undefined;
   return _configValoresCache[clave] || null;
 }
 

@@ -24,6 +24,10 @@
 async function renderBajas(preselId) {
   const _gen = typeof _navGen !== 'undefined' ? _navGen : 0;
   try {
+    // Todo el cálculo de esta vista depende del salario mínimo y la UMA
+    // vigentes. Se cargan antes de pintar el formulario porque _recalcGratDesdeDias()
+    // y renderPropuestaBaja() son síncronas y no pueden esperarlos.
+    if (typeof asegurarVigencias === 'function') await asegurarVigencias();
     const trabajadores = await db.getTrabajadores({ estado:'activo' });
     if (typeof _navStale === 'function' && _navStale(_gen)) return;
     const main = eid('main-view');
@@ -525,7 +529,16 @@ function _recalcGratDesdeDias() {
     return;
   }
 
-  const propuesta = calcPropuestaBaja({ ...ctx.params, diasEscenarios: [dias] });
+  // calcPropuestaBaja usa las vigencias (tope de la prima de antigüedad) y
+  // lanza si faltan. Sin este catch el importe se quedaba en blanco sin decir
+  // por qué, porque el error moría en un manejador de evento.
+  let propuesta;
+  try {
+    propuesta = calcPropuestaBaja({ ...ctx.params, diasEscenarios: [dias] });
+  } catch (e) {
+    if (hint) hint.textContent = friendlyError(e);
+    return;
+  }
   const esc = propuesta.escenarios.find(e => e.dias === dias);
   if (!esc) return;
 
@@ -551,7 +564,15 @@ function renderPropuestaBaja() {
 
   const formState = _leerFormBaja();
   const diasManual = parseFloat(eid('baja-grat-dias')?.value) || 0;
-  const propuesta = calcPropuestaBaja({ ...ctx.params, diasManual });
+  let propuesta;
+  try {
+    propuesta = calcPropuestaBaja({ ...ctx.params, diasManual });
+  } catch (e) {
+    // Vigencias faltantes u otro fallo de cálculo: se informa en el formulario
+    // en vez de dejar la pantalla de escenarios sin pintar y sin explicación.
+    if (err) { err.textContent = friendlyError(e); err.style.display = ''; }
+    return;
+  }
 
   window._propuestaCtx = { ...ctx, propuesta, formState, propuestaId: window._propuestaCtx?.propuestaId || null };
 
