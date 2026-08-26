@@ -15,7 +15,6 @@
     "app/js/empresa.js::showModalSucursal": 23,
     "app/js/empresa.js::handleGuardarPrestaciones": 32,
     "app/js/kit_defensa.js::_renderModalKit": 21,
-    "app/js/kit_defensa.js::_generarKitDefensa": 75,
     "app/js/medidas.js::_filaMedida": 22,
     "app/js/medidas.js::handleGuardarMedida": 37,
     "app/js/nomina.js::handleCrearPeriodo": 25,
