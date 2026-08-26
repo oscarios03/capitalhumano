@@ -1912,6 +1912,473 @@ async function cargarHistorialTrabajador(trabId) {
 // ═══════════════════════════════════════════════════════════════════════════
 //  MOTOR DE CÁLCULO
 // ═══════════════════════════════════════════════════════════════════════════
+/**
+ * Calcula el recibo de UN trabajador dentro de un período.
+ *
+ * Era el cuerpo del bucle de generarNominaPeriodo: 435 líneas dentro de una
+ * función de 776 que además abría veinte queries. Así no había manera de
+ * comprobar un cálculo sin una base de datos enfrente, y es el código donde
+ * un error se convierte en dinero mal pagado.
+ *
+ * Aquí no se consulta ni se escribe nada: todo lo que necesita entra por
+ * `ctx` (incluida la empresa, que antes se leía del global CTX). Es una
+ * función de datos a datos, y por eso se puede probar — ver
+ * scripts/pruebas/nomina.test.js.
+ *
+ * Devuelve null si la relación laboral no traslapa con el período.
+ * Si devuelve recibo, `aplicaciones` trae los descuentos que se aplicaron,
+ * que quien llama acumula para escribirlos tras el upsert.
+ */
+function _calcularReciboTrabajador(t, ctx) {
+  const {
+    periodoId, fechaIni, fechaFin, dIni, dFin, empresa, prest,
+    asistMap, incapMap, heMap, vacMap, prestMap, descMap,
+    UMA_DIARIA_2026, SBC_TOPE_INFONAVIT, smgDiarioVigente, topeHEDoble,
+    descuentosDisponibles,
+  } = ctx;
+  const aplicaciones = [];
+
+  // Días del período en que la relación laboral estuvo VIGENTE. Antes se
+  // pagaba el período completo a todos: quien ingresaba el día 10 de una
+  // quincena cobraba los 15 días, y a quien se daba de baja a media
+  // quincena no se le generaba recibo. El salario se debe por el tiempo
+  // efectivamente puesto a disposición (Arts. 82 y 83 LFT).
+  const fIngreso = t.fecha_ingreso ? new Date(t.fecha_ingreso + 'T00:00:00') : null;
+  const fBaja    = t.fecha_baja    ? new Date(t.fecha_baja    + 'T00:00:00') : null;
+  const relIni   = (fIngreso && fIngreso > dIni) ? fIngreso : dIni;
+  const relFin   = (fBaja    && fBaja    < dFin) ? fBaja    : dFin;
+  const diasVigentes = relFin >= relIni
+    ? Math.round((relFin - relIni) / 86400000) + 1
+    : 0;
+  // Sin traslape con el período (alta posterior o baja anterior). Quien
+  // llama lo anota en la lista de omitidos.
+  if (diasVigentes === 0) return null;
+
+  const asist = asistMap[t.id] || [];
+
+  const faltas      = asist.filter(a => a.tipo === 'falta').length;
+  const faltaJustif = asist.filter(a => a.tipo === 'falta_justif').length;
+  const permisoSin  = asist.filter(a => a.tipo === 'permiso_sin').length;
+  // Suspensión disciplinaria (art. 423 fr. X LFT). No se devenga salario
+  // porque no se prestó el servicio (arts. 82-84), NO porque se "descuente":
+  // la distinción importa, un descuento estaría sujeto a los topes del
+  // art. 110 fr. I y esto no lo está. Línea propia en el recibo: es la
+  // prueba de que la sanción se ejecutó tal como se notificó.
+  const diasSuspension = asist.filter(a => a.tipo === 'suspension').length;
+
+  // Incapacidades y licencias: FUENTE ÚNICA la tabla `incapacidades`, que es
+  // la que trae el tipo. Antes los días se restaban contando registros de
+  // asistencia y el pago salía de esta tabla: si solo existía una de las dos
+  // fuentes, o se pagaba dos veces o se descontaba sin reponer nada.
+  // La asistencia queda como respaldo para quien captura ahí y no registra
+  // la incapacidad; sin tipo, se asume enfermedad general.
+  const incapFilas = incapMap[t.id] || [];
+  const inc = clasificarIncapacidadPeriodo(
+    incapFilas.length
+      ? incapFilas
+      : asist.filter(a => a.tipo === 'incapacidad')
+             .map(a => ({ tipo:'enfermedad_general', fecha_inicio:a.fecha, fecha_fin:a.fecha })),
+    dIni, dFin, prest.pagaPrimeros3DiasIncap
+  );
+
+  // Días que cubre el salario base = TODOS los días naturales de vigencia,
+  // menos los que suspenden la relación por incapacidad (Art. 42 fr. II LFT):
+  // esos los cubre el IMSS y el patrón solo repone, como percepción aparte,
+  // los primeros 3 días de enfermedad general si los otorga.
+  // Los días de PATERNIDAD no se restan: son permiso con goce a cargo del
+  // patrón (Art. 132 fr. XXVII Bis LFT), no una incapacidad del IMSS.
+  //
+  // Se parte del total de días del período y NO de los días con registro de
+  // asistencia, porque el 7º día de descanso se paga íntegro (Arts. 69-72
+  // LFT), igual que festivos, vacaciones y permisos con goce. Antes se
+  // contaban solo los días registrados: si el patrón capturaba nada más los
+  // días trabajados (lun-vie), el descanso semanal quedaba SIN PAGAR.
+  //
+  // Faltas y permisos sin goce NO se restan aquí: se descuentan de forma
+  // explícita como deducción (monto_faltas / monto_permiso_sin) para que el
+  // recibo las muestre. Restarlas también aquí las cobraría DOS VECES.
+  const diasPagados = Math.max(0, diasVigentes - inc.diasSuspendidos);
+
+  // Salario diario según período de pago
+  const daily = calcSalarioDiario(t.salario_mensual, t.periodo_salario || 'mensual');
+
+  // Horas extra (Arts. 66-68 LFT). La hora ordinaria sale de la jornada
+  // REALMENTE pactada, no de un 8 fijo. Las primeras `topeHEDoble` horas de
+  // cada semana van al doble y el excedente al triple; si la empresa mejora
+  // el factor del doble, el del triple se mueve con él sin bajar de 3.
+  const horaOrdinaria = parseFloat((daily / horasJornadaDiaria(t)).toFixed(4));
+  const factorDoble   = prest.factorHE;                     // ≥ 2 (Art. 67)
+  const factorTriple  = Math.max(3, prest.factorHE + 1);    // ≥ 3 (Art. 68)
+  const he = (heMap[t.id] && heMap[t.id].length)
+    ? clasificarHorasExtraPeriodo(heMap[t.id], fechaIni, fechaFin, topeHEDoble)
+    : clasificarHorasExtraPeriodo(asist, fechaIni, fechaFin, topeHEDoble);
+  const horasExtra    = he.total;
+  const horasExtraDbl = he.dobles;
+  const horasExtraTpl = he.triples;
+  const tarifaHE      = parseFloat((horaOrdinaria * factorDoble).toFixed(2));
+  const montoHE       = parseFloat((
+    he.dobles * horaOrdinaria * factorDoble + he.triples * horaOrdinaria * factorTriple
+  ).toFixed(2));
+
+  // Prima dominical: domingos efectivamente trabajados (Art. 71 LFT)
+  const _trabajado = (a) => ['asistencia','retardo','retardo_grave'].includes(a.tipo);
+  const domingosTrab = asist.filter(a =>
+    _trabajado(a) &&
+    new Date(a.fecha + 'T00:00:00').getDay() === 0).length;
+  const primaDom = calcularPrimaDominical(daily, domingosTrab, prest.primaDomPct);
+
+  // Prima por día festivo oficial trabajado (Art. 75 LFT) — distinta de la
+  // prima dominical: se paga cuando el trabajador labora en un descanso
+  // obligatorio del Art. 74 LFT. El salario ordinario de ese día ya está en
+  // salBase.
+  //
+  // La bandera `trabajo_festivo` sólo la escribe registrar_checada() (el
+  // checador). Quien captura la asistencia a mano nunca podía generarla, así
+  // que esta prestación era inalcanzable sin lector biométrico. Ahora también
+  // se deriva del calendario: un día que está en dias_festivos y se capturó
+  // como asistencia/retardo ES un festivo trabajado — marcarlo con el tipo
+  // `festivo` sigue significando "descanso obligatorio que no se laboró".
+  const _esFestivoDia = (fechaISO) =>
+    (typeof esFestivo === 'function' && !!esFestivo(fechaISO)) ||
+    esFestivoEmpresa(fechaISO, prest);
+  const _festivoTrabajado = (a) => a.trabajo_festivo || (_trabajado(a) && _esFestivoDia(a.fecha));
+  const festivosTrab = asist.filter(_festivoTrabajado).length;
+  const primaFestivo = calcularPagoFestivo(daily, festivosTrab);
+
+  // Día de DESCANSO SEMANAL trabajado (Art. 73 LFT): además del salario que
+  // corresponde al descanso, se paga un salario doble por el servicio. Es el
+  // gemelo del Art. 75 y faltaba por completo: quien trabajaba su sábado o
+  // domingo sólo cobraba el día ordinario (y, si era domingo, la prima del
+  // 25% del Art. 71, que es un concepto distinto y no lo sustituye).
+  //
+  // Se excluyen los días que ya se pagaron como festivo trabajado: el día es
+  // uno solo y el doble no se cobra dos veces.
+  const _diasLab = diasLaborablesDe(t);
+  const descansosTrab = asist.filter(a =>
+    _trabajado(a) &&
+    !_diasLab.has(new Date(a.fecha + 'T00:00:00').getDay()) &&
+    !_festivoTrabajado(a)).length;
+  const pagoDescanso = calcularPagoDescansoSemanal(daily, descansosTrab);
+
+  // Percepciones base
+  const salBase   = parseFloat((daily * diasPagados).toFixed(2));
+  // Vales: el monto individual del trabajador prevalece; si no tiene y la
+  // empresa los otorga, aplicar la configuración de empresa
+  let vales = parseFloat(t.vales_despensa || 0);
+  if (!vales && prest.vales.activo) {
+    vales = prest.vales.tipo === 'pct'
+      ? parseFloat((salBase * prest.vales.valor).toFixed(2))
+      : parseFloat(prest.vales.valor.toFixed(2));
+  }
+  const bono      = parseFloat(t.bono_fijo      || 0);
+
+  // Prestaciones adicionales de previsión social (migración 18): premios
+  // de puntualidad/asistencia, ayuda de transporte, otras — SÍ forman
+  // parte de la percepción total (a diferencia del fondo de ahorro, que
+  // es una deducción/retención, no un ingreso adicional).
+  const prestacionesTrab = prestMap[t.id] || [];
+  const otrasPrestacionesMonto = parseFloat(prestacionesTrab.reduce((s, p) => s + (
+    p.modalidad === 'porcentaje_salario' ? salBase * (parseFloat(p.valor) || 0) / 100 : parseFloat(p.valor || 0)
+  ), 0).toFixed(2));
+
+  // Importe a cargo del patrón por los 3 primeros días de enfermedad general
+  // o recaída (prestación de empresa: el IMSS empieza a subsidiar el 4º día,
+  // Art. 96 LSS). Riesgo de trabajo y maternidad NO entran: el IMSS los
+  // cubre al 100% desde el primer día (Arts. 58 fr. I y 101 LSS) y pagarlos
+  // aquí los duplicaba. Ver clasificarIncapacidadPeriodo().
+  const incapacidadDias  = inc.diasACargoPatron;
+  const incapacidadMonto = incapacidadDias > 0
+    ? parseFloat((daily * incapacidadDias).toFixed(2)) : 0;
+
+  // Prima vacacional de los días de vacaciones que se gozan en este
+  // período (Art. 80 LFT: mínimo 25% del salario de esos días). Se
+  // cuentan solo los días hábiles (lunes a viernes) de la intersección
+  // entre cada solicitud aprobada y el período, igual criterio que usa
+  // vacaciones.js al capturar la solicitud — así, si una solicitud cruza
+  // dos períodos de pago, cada uno paga solo sus días sin duplicar ni
+  // dejar días sin prima.
+  let diasVacPeriodo = 0;
+  for (const v of (vacMap[t.id] || [])) {
+    const vIni  = new Date(v.fecha_inicio + 'T00:00:00');
+    const vFin  = new Date(v.fecha_fin + 'T00:00:00');
+    const start = new Date(Math.max(dIni, vIni));
+    const end   = new Date(Math.min(dFin, vFin));
+    // Días laborables del trabajador, no un lunes-viernes fijo (mismo
+    // criterio que vacaciones.js al capturar y aprobar la solicitud).
+    if (end >= start) diasVacPeriodo += contarDiasLaborables(start, end, t);
+  }
+  const primaVacGoce = parseFloat((diasVacPeriodo * daily * prest.primaVacPct).toFixed(2));
+
+  const totalPerc = parseFloat((salBase + vales + bono + montoHE + primaDom + primaFestivo + pagoDescanso + otrasPrestacionesMonto + incapacidadMonto + primaVacGoce).toFixed(2));
+
+  // Deducciones base
+  const montoFaltas      = parseFloat((daily * faltas).toFixed(2));
+  const montoFaltaJustif = parseFloat((daily * faltaJustif).toFixed(2));
+  const montoPSin        = parseFloat((daily * permisoSin).toFixed(2));
+  const montoSuspension  = parseFloat((daily * diasSuspension).toFixed(2));
+
+  // ── Deducciones especiales según config del trabajador ──────────────────
+
+  // Fondo de ahorro obrero (Art. 110 fr. IV LFT)
+  let fondoAhorroObrero   = 0;
+  let fondoAhorroPatronal = 0;
+  if (t.fondo_ahorro_activo) {
+    const pct = parseFloat(t.fondo_ahorro_pct || 0.13);
+    fondoAhorroObrero   = parseFloat((salBase * pct).toFixed(2));
+    fondoAhorroPatronal = fondoAhorroObrero; // patrón aporta igual (informativo)
+  }
+
+  // Desglose fiscal de previsión social (migración 18): qué integra al SBC
+  // (informativo, lo usa la Fase 5/SBC) y qué está exento/gravado para ISR.
+  // Va ANTES de retener: este bloque vivía después del cálculo del ISR, así
+  // que la parte exenta se guardaba en el recibo pero nunca salía de la base.
+  let prestacionesExento  = 0;
+  let prestacionesGravado = 0;
+  const prestacionesDetalle = [];
+  if (typeof desglosarPrestacion === 'function') {
+    if (vales > 0) {
+      const dv = desglosarPrestacion({ tipo:'vales_despensa', montoPeriodo:vales, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
+      prestacionesExento += dv.exentoISR; prestacionesGravado += dv.gravadoISR;
+      prestacionesDetalle.push({ tipo:'vales_despensa', ...dv });
+    }
+    if (fondoAhorroObrero > 0) {
+      const df = desglosarPrestacion({ tipo:'fondo_ahorro', montoPeriodo:fondoAhorroPatronal, aportacionTrabajador:fondoAhorroObrero, salarioBasePeriodo:salBase, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
+      prestacionesExento += df.exentoISR; prestacionesGravado += df.gravadoISR;
+      prestacionesDetalle.push({ tipo:'fondo_ahorro', ...df });
+    }
+    for (const p of prestacionesTrab) {
+      const montoP = p.modalidad === 'porcentaje_salario'
+        ? parseFloat((salBase * (parseFloat(p.valor)||0) / 100).toFixed(2))
+        : parseFloat(p.valor || 0);
+      const dp = desglosarPrestacion({ tipo:p.tipo, montoPeriodo:montoP, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
+      prestacionesExento += dp.exentoISR; prestacionesGravado += dp.gravadoISR;
+      prestacionesDetalle.push({ tipo:p.tipo, descripcion:p.tipo, montoAplicado: montoP, integraSBC: dp.integraSBC, exentoISR: dp.exentoISR, gravadoISR: dp.gravadoISR });
+    }
+  }
+  prestacionesExento  = parseFloat(prestacionesExento.toFixed(2));
+  prestacionesGravado = parseFloat(prestacionesGravado.toFixed(2));
+
+  // Días efectivamente devengados y base gravable: se descuentan las
+  // ausencias sin goce (faltas injustificadas, faltas justificadas y
+  // permisos sin goce). El ISR y las cuotas del IMSS se calculan sobre lo
+  // realmente percibido, NO sobre el salario de días que el trabajador no
+  // cobra: hacerlo sobre el bruto inflado le retiene de más (ISR progresivo
+  // y cuota obrera sobre un ingreso que nunca recibe).
+  //
+  // Y se resta la parte EXENTA del Art. 93 LISR (tiempo extra dentro del
+  // límite legal, prima dominical, prima vacacional y previsión social):
+  // gravarla completa era una sobre-retención en cada recibo.
+  const diasCotizados = Math.max(0, diasPagados - faltas - faltaJustif - permisoSin - diasSuspension);
+  const smgTrabajador = _smgVigente(t.smg_zone || 'general');
+  const exenciones = desglosarExencionesNomina({
+    montoHEDoble:          parseFloat((he.dobles  * horaOrdinaria * factorDoble).toFixed(2)),
+    montoHETriple:         parseFloat((he.triples * horaOrdinaria * factorTriple).toFixed(2)),
+    primaDominical:        primaDom,
+    domingosTrabajados:    domingosTrab,
+    // Art. 93 fr. I LISR exenta el 50% (tope 5 SMG/semana) tanto del tiempo
+    // extra como de "la prestación de servicios que se realice en los días
+    // de descanso": el festivo del Art. 75 y el descanso semanal del Art. 73
+    // comparten ese trato, así que entran juntos a la misma base.
+    primaFestivo:          parseFloat((primaFestivo + pagoDescanso).toFixed(2)),
+    primaVacacional:       primaVacGoce,
+    previsionSocialExenta: prestacionesExento,
+    diasPeriodo:           diasPagados,
+    salarioDiario:         daily,
+  }, UMA_DIARIA_2026, smgTrabajador);
+
+  const percDevengadas = parseFloat((totalPerc - montoFaltas - montoFaltaJustif - montoPSin - montoSuspension).toFixed(2));
+  const percGravable   = parseFloat(Math.max(0, percDevengadas - exenciones.exentoTotal).toFixed(2));
+
+  // IMSS obrero por ramos sobre el SBC diario (fallback: salario diario si el
+  // trabajador aún no tiene SBC calculado). Días cotizados = días devengados.
+  const sbcDiarioIMSS = parseFloat(t.sbc) > 0 ? parseFloat(t.sbc) : daily;
+  const imss        = typeof calcIMSSObrero === 'function'
+    ? calcIMSSObrero(sbcDiarioIMSS, diasCotizados, UMA_DIARIA_2026)
+    : parseFloat((percDevengadas * IMSS_OBRERO_PCT).toFixed(2));
+  const { isrNeto, subsidio: subsidioEmpleo } = calcISR(percGravable, t.periodo_salario || 'mensual');
+
+  // Costo patronal del período (migración 32) — informativo, no afecta el
+  // neto del trabajador: cuotas patronales IMSS (con la prima de riesgo de
+  // la empresa) e ISN estatal sobre las percepciones. El ISN grava la
+  // remuneración total, no la base de ISR: va sobre lo devengado.
+  const imssPatronal = typeof calcIMSSPatronal === 'function'
+    ? calcIMSSPatronal(sbcDiarioIMSS, diasCotizados, UMA_DIARIA_2026,
+                       empresa.prima_riesgo_pct, t.smg_zone || 'general', diasPagados).total
+    : 0;
+  const isnPeriodo   = parseFloat((percDevengadas * (parseFloat(empresa.isn_pct) || 0)).toFixed(2));
+
+  // Aportación patronal INFONAVIT 5% SBC — obligatoria para TODOS (Art. 29 fracc. II Ley INFONAVIT)
+  // No se descuenta al trabajador; es costo del patrón. Se registra informativo en el recibo.
+  // La base es el SBC (no el salario diario) y los días son los cotizados,
+  // igual que las cuotas patronales del IMSS y que costoTotalEmpleado().
+  const sdiInfonavit      = Math.min(sbcDiarioIMSS, SBC_TOPE_INFONAVIT);
+  const infonavitPatronal = parseFloat((sdiInfonavit * 0.05 * diasCotizados).toFixed(2));
+
+  // Descuentos/préstamos (INFONAVIT, FONACOT, pensión alimenticia, préstamo
+  // empresa) — migración 17: se calculan con calcularDescuentosPeriodo()
+  // (prioridad legal + tope Art. 110 fr. I) a partir de descuentos_trabajador.
+  // Si la migración no está aplicada o el trabajador no tiene filas ahí,
+  // se usa el mecanismo plano anterior (infonavit_activo/pension_activa)
+  // como respaldo, para no perder configuraciones no migradas.
+  let infonavitDescuento = 0;
+  let pensionAlimenticia = 0;
+  let prestamoEmpresa    = 0;
+  let descuentosDetalle  = [];
+
+  const descuentosTrab = descMap[t.id] || [];
+  if (descuentosDisponibles && descuentosTrab.length > 0) {
+    // Base del tope del Art. 110: lo devengado (no la base de ISR, que ya
+    // viene neta de exenciones y dejaría un margen de descuento artificial).
+    const { aplicados } = calcularDescuentosPeriodo(
+      descuentosTrab, percDevengadas, diasPagados, smgDiarioVigente, UMA_DIARIA_2026,
+      imss + isrNeto,    // el piso del mínimo se mide sobre el neto
+      // Días base de las modalidades proporcionales al tiempo (el factor VSM
+      // del INFONAVIT): los efectivamente devengados. Se calculaban sobre
+      // diasPagados, así que a quien faltó se le descontaba la cuota de días
+      // que no cobró. El piso del Art. 110 sigue midiéndose sobre los días
+      // del período completo, que es lo más protector para el trabajador.
+      diasCotizados);
+    for (const a of aplicados) {
+      const tipo = a.descuento.tipo;
+      if (tipo === 'infonavit') infonavitDescuento += a.montoAplicado;
+      else if (tipo === 'pension_alimenticia') pensionAlimenticia += a.montoAplicado;
+      else if (tipo === 'prestamo_empresa') prestamoEmpresa += a.montoAplicado;
+      else descuentosDetalle.push({
+        tipo, descripcion: a.descuento.descripcion, numero_credito: a.descuento.numero_credito,
+        monto: a.montoAplicado, recortado: a.recortado,
+      });
+      if (a.montoAplicado > 0) {
+        aplicaciones.push({
+          descuento_id: a.descuento.id,
+          empresa_id:   empresa.id,
+          periodo_id:   periodoId,
+          monto_aplicado: a.montoAplicado,
+          saldo_despues:  a.saldoDespues,
+          _descuentoRow: a.descuento,
+          _liquidado:    a.liquidado,
+        });
+      }
+    }
+  } else {
+    // Respaldo: mecanismo plano previo a la migración 17
+    if (t.infonavit_activo) {
+      const tipo = t.infonavit_tipo || 'cuota_fija';
+      const val  = parseFloat(t.infonavit_valor || 0);
+      if (tipo === 'factor')    infonavitDescuento = parseFloat((val * UMA_DIARIA_2026 * diasPagados).toFixed(2));
+      else if (tipo === 'pct')  infonavitDescuento = parseFloat((salBase * val).toFixed(2));
+      else                      infonavitDescuento = val;
+    }
+    if (t.pension_activa) {
+      const tipo = t.pension_tipo || 'fijo';
+      const val  = parseFloat(t.pension_valor || 0);
+      if (tipo === 'pct') {
+        const netoBase = totalPerc - montoFaltas - montoPSin - imss - isrNeto - fondoAhorroObrero - infonavitDescuento;
+        pensionAlimenticia = parseFloat((Math.max(0, netoBase) * val).toFixed(2));
+      } else {
+        pensionAlimenticia = val;
+      }
+    }
+  }
+
+  const totalDed = parseFloat((
+    montoFaltas + montoFaltaJustif + montoPSin + imss + isrNeto + fondoAhorroObrero +
+    infonavitDescuento + pensionAlimenticia + prestamoEmpresa +
+    descuentosDetalle.reduce((s, d) => s + d.monto, 0)
+  ).toFixed(2));
+  const neto = parseFloat((totalPerc - totalDed).toFixed(2));
+
+  // Pago mixto (Fase 6.4): snapshot de trabajadores.metodo_pago/monto_efectivo
+  // (independiente de forma_pago, que solo redacta el contrato). Se topa al
+  // neto del período para no generar una transferencia negativa si el monto
+  // en efectivo configurado excede lo que este período realmente paga.
+  const metodoPagoRecibo   = t.metodo_pago || 'transferencia';
+  const montoEfectivoRecibo = metodoPagoRecibo === 'efectivo'
+    ? neto
+    : metodoPagoRecibo === 'mixto'
+      ? Math.min(parseFloat(t.monto_efectivo || 0), Math.max(0, neto))
+      : 0;
+
+  const recibo = {
+    empresa_id:           empresa.id,
+    trabajador_id:        t.id,
+    periodo_id:           periodoId,
+    salario_base:         salBase,
+    // Días que cubre el salario base. El recibo lo imprime como el
+    // multiplicador ("N días × salario diario"), así que debe cuadrar
+    // exactamente con salario_base. Las faltas van aparte, como deducción.
+    dias_laborados:       diasPagados,
+    // Prestación de empresa por los 3 primeros días de enfermedad general
+    // (el subsidio del IMSS empieza el 4º día, Art. 96 LSS).
+    otros_ingresos:       incapacidadMonto,
+    dias_incapacidad:     inc.diasSuspendidos,
+    dias_paternidad:      inc.diasPaternidad,
+    incapacidad_detalle:  inc.detalle,
+    horas_extra:          horasExtra,
+    horas_extra_dobles:   horasExtraDbl,
+    horas_extra_triples:  horasExtraTpl,
+    monto_horas_extra:    montoHE,
+    prima_dominical:      primaDom,
+    prima_festivo:        primaFestivo,
+    dias_festivo_trab:    festivosTrab,
+    // Art. 73 LFT — salario doble por el servicio en día de descanso semanal
+    pago_descanso:        pagoDescanso,
+    dias_descanso_trab:   descansosTrab,
+    // Previsión social del período (premios, ayudas): entraba a
+    // total_percepciones pero no tenía columna propia, así que el recibo
+    // impreso no podía desglosarla y sus tablas no cuadraban.
+    otras_prestaciones:   otrasPrestacionesMonto,
+    prima_vacacional:     primaVacGoce,
+    vales_despensa:       vales,
+    bonos:                bono,
+    total_percepciones:   totalPerc,
+    dias_falta:           faltas,
+    monto_faltas:         montoFaltas,
+    dias_falta_justif:    faltaJustif,
+    monto_falta_justif:   montoFaltaJustif,
+    dias_permiso_sin:     permisoSin,
+    monto_permiso_sin:    montoPSin,
+    dias_suspension:      diasSuspension,
+    monto_suspension:     montoSuspension,
+    cuota_imss:           imss,
+    isr_retenido:         isrNeto,
+    subsidio_empleo:      subsidioEmpleo,
+    imss_patronal:        imssPatronal,
+    infonavit_patronal:   infonavitPatronal,
+    isn:                  isnPeriodo,
+    // Regenerar el período resetea el ajuste anual: el módulo de ajuste
+    // (Art. 97) debe volver a aplicarse para mantener el neto consistente.
+    ajuste_anual_isr:     0,
+    fondo_ahorro_obrero:  fondoAhorroObrero,
+    fondo_ahorro_patronal:fondoAhorroPatronal,
+    infonavit_descuento:  infonavitDescuento,
+    infonavit_tipo:       t.infonavit_tipo || null,
+    infonavit_valor:      parseFloat(t.infonavit_valor || 0),
+    pension_alimenticia:  pensionAlimenticia,
+    pension_tipo:         t.pension_tipo || null,
+    prestamo_empresa:     prestamoEmpresa,
+    descuentos_detalle:   descuentosDetalle,
+    prestaciones_exento:  prestacionesExento,
+    prestaciones_gravado: prestacionesGravado,
+    prestaciones_detalle: prestacionesDetalle,
+    // Base del ISR del período, ya separada (migración 49). El ajuste anual
+    // del Art. 97 la necesita: sumar total_percepciones incluía los exentos
+    // y calculaba un impuesto del ejercicio que nadie debía.
+    percepciones_exentas:  exenciones.exentoTotal,
+    percepciones_gravadas: percGravable,
+    exenciones_detalle:    exenciones.detalle,
+    total_deducciones:    totalDed,
+    neto_pagar:           neto,
+    forma_pago:           t.forma_pago || 'deposito',
+    cuenta_bancaria:      t.clabe_interbancaria || t.cuenta_bancaria || null,
+    metodo_pago:          metodoPagoRecibo,
+    monto_efectivo:       montoEfectivoRecibo,
+    folio:                `NOM-${Date.now()}-${t.id.slice(-4)}`,
+    estado:               'borrador',
+  };
+
+  return { recibo, aplicaciones };
+}
+
 async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, opts = {}) {
   // Filtrar trabajadores por sucursal si aplica
   let trabs = _N.trabajadores;
@@ -2106,442 +2573,20 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
 
   const recibos = [];
   const omitidosPorVigencia = [];
+  // Todo lo que el cálculo de un recibo necesita, reunido una sola vez.
+  const ctxRecibo = {
+    periodoId, fechaIni, fechaFin, dIni, dFin, prest,
+    empresa: CTX.empresa,
+    asistMap, incapMap, heMap, vacMap, prestMap, descMap,
+    UMA_DIARIA_2026, SBC_TOPE_INFONAVIT, smgDiarioVigente, topeHEDoble,
+    descuentosDisponibles,
+  };
+
   for (const t of trabs) {
-    // Días del período en que la relación laboral estuvo VIGENTE. Antes se
-    // pagaba el período completo a todos: quien ingresaba el día 10 de una
-    // quincena cobraba los 15 días, y a quien se daba de baja a media
-    // quincena no se le generaba recibo. El salario se debe por el tiempo
-    // efectivamente puesto a disposición (Arts. 82 y 83 LFT).
-    const fIngreso = t.fecha_ingreso ? new Date(t.fecha_ingreso + 'T00:00:00') : null;
-    const fBaja    = t.fecha_baja    ? new Date(t.fecha_baja    + 'T00:00:00') : null;
-    const relIni   = (fIngreso && fIngreso > dIni) ? fIngreso : dIni;
-    const relFin   = (fBaja    && fBaja    < dFin) ? fBaja    : dFin;
-    const diasVigentes = relFin >= relIni
-      ? Math.round((relFin - relIni) / 86400000) + 1
-      : 0;
-    if (diasVigentes === 0) { omitidosPorVigencia.push(t.nombre); continue; }
-
-    const asist = asistMap[t.id] || [];
-
-    const faltas      = asist.filter(a => a.tipo === 'falta').length;
-    const faltaJustif = asist.filter(a => a.tipo === 'falta_justif').length;
-    const permisoSin  = asist.filter(a => a.tipo === 'permiso_sin').length;
-    // Suspensión disciplinaria (art. 423 fr. X LFT). No se devenga salario
-    // porque no se prestó el servicio (arts. 82-84), NO porque se "descuente":
-    // la distinción importa, un descuento estaría sujeto a los topes del
-    // art. 110 fr. I y esto no lo está. Línea propia en el recibo: es la
-    // prueba de que la sanción se ejecutó tal como se notificó.
-    const diasSuspension = asist.filter(a => a.tipo === 'suspension').length;
-
-    // Incapacidades y licencias: FUENTE ÚNICA la tabla `incapacidades`, que es
-    // la que trae el tipo. Antes los días se restaban contando registros de
-    // asistencia y el pago salía de esta tabla: si solo existía una de las dos
-    // fuentes, o se pagaba dos veces o se descontaba sin reponer nada.
-    // La asistencia queda como respaldo para quien captura ahí y no registra
-    // la incapacidad; sin tipo, se asume enfermedad general.
-    const incapFilas = incapMap[t.id] || [];
-    const inc = clasificarIncapacidadPeriodo(
-      incapFilas.length
-        ? incapFilas
-        : asist.filter(a => a.tipo === 'incapacidad')
-               .map(a => ({ tipo:'enfermedad_general', fecha_inicio:a.fecha, fecha_fin:a.fecha })),
-      dIni, dFin, prest.pagaPrimeros3DiasIncap
-    );
-
-    // Días que cubre el salario base = TODOS los días naturales de vigencia,
-    // menos los que suspenden la relación por incapacidad (Art. 42 fr. II LFT):
-    // esos los cubre el IMSS y el patrón solo repone, como percepción aparte,
-    // los primeros 3 días de enfermedad general si los otorga.
-    // Los días de PATERNIDAD no se restan: son permiso con goce a cargo del
-    // patrón (Art. 132 fr. XXVII Bis LFT), no una incapacidad del IMSS.
-    //
-    // Se parte del total de días del período y NO de los días con registro de
-    // asistencia, porque el 7º día de descanso se paga íntegro (Arts. 69-72
-    // LFT), igual que festivos, vacaciones y permisos con goce. Antes se
-    // contaban solo los días registrados: si el patrón capturaba nada más los
-    // días trabajados (lun-vie), el descanso semanal quedaba SIN PAGAR.
-    //
-    // Faltas y permisos sin goce NO se restan aquí: se descuentan de forma
-    // explícita como deducción (monto_faltas / monto_permiso_sin) para que el
-    // recibo las muestre. Restarlas también aquí las cobraría DOS VECES.
-    const diasPagados = Math.max(0, diasVigentes - inc.diasSuspendidos);
-
-    // Salario diario según período de pago
-    const daily = calcSalarioDiario(t.salario_mensual, t.periodo_salario || 'mensual');
-
-    // Horas extra (Arts. 66-68 LFT). La hora ordinaria sale de la jornada
-    // REALMENTE pactada, no de un 8 fijo. Las primeras `topeHEDoble` horas de
-    // cada semana van al doble y el excedente al triple; si la empresa mejora
-    // el factor del doble, el del triple se mueve con él sin bajar de 3.
-    const horaOrdinaria = parseFloat((daily / horasJornadaDiaria(t)).toFixed(4));
-    const factorDoble   = prest.factorHE;                     // ≥ 2 (Art. 67)
-    const factorTriple  = Math.max(3, prest.factorHE + 1);    // ≥ 3 (Art. 68)
-    const he = (heMap[t.id] && heMap[t.id].length)
-      ? clasificarHorasExtraPeriodo(heMap[t.id], fechaIni, fechaFin, topeHEDoble)
-      : clasificarHorasExtraPeriodo(asist, fechaIni, fechaFin, topeHEDoble);
-    const horasExtra    = he.total;
-    const horasExtraDbl = he.dobles;
-    const horasExtraTpl = he.triples;
-    const tarifaHE      = parseFloat((horaOrdinaria * factorDoble).toFixed(2));
-    const montoHE       = parseFloat((
-      he.dobles * horaOrdinaria * factorDoble + he.triples * horaOrdinaria * factorTriple
-    ).toFixed(2));
-
-    // Prima dominical: domingos efectivamente trabajados (Art. 71 LFT)
-    const _trabajado = (a) => ['asistencia','retardo','retardo_grave'].includes(a.tipo);
-    const domingosTrab = asist.filter(a =>
-      _trabajado(a) &&
-      new Date(a.fecha + 'T00:00:00').getDay() === 0).length;
-    const primaDom = calcularPrimaDominical(daily, domingosTrab, prest.primaDomPct);
-
-    // Prima por día festivo oficial trabajado (Art. 75 LFT) — distinta de la
-    // prima dominical: se paga cuando el trabajador labora en un descanso
-    // obligatorio del Art. 74 LFT. El salario ordinario de ese día ya está en
-    // salBase.
-    //
-    // La bandera `trabajo_festivo` sólo la escribe registrar_checada() (el
-    // checador). Quien captura la asistencia a mano nunca podía generarla, así
-    // que esta prestación era inalcanzable sin lector biométrico. Ahora también
-    // se deriva del calendario: un día que está en dias_festivos y se capturó
-    // como asistencia/retardo ES un festivo trabajado — marcarlo con el tipo
-    // `festivo` sigue significando "descanso obligatorio que no se laboró".
-    const _esFestivoDia = (fechaISO) =>
-      (typeof esFestivo === 'function' && !!esFestivo(fechaISO)) ||
-      esFestivoEmpresa(fechaISO, prest);
-    const _festivoTrabajado = (a) => a.trabajo_festivo || (_trabajado(a) && _esFestivoDia(a.fecha));
-    const festivosTrab = asist.filter(_festivoTrabajado).length;
-    const primaFestivo = calcularPagoFestivo(daily, festivosTrab);
-
-    // Día de DESCANSO SEMANAL trabajado (Art. 73 LFT): además del salario que
-    // corresponde al descanso, se paga un salario doble por el servicio. Es el
-    // gemelo del Art. 75 y faltaba por completo: quien trabajaba su sábado o
-    // domingo sólo cobraba el día ordinario (y, si era domingo, la prima del
-    // 25% del Art. 71, que es un concepto distinto y no lo sustituye).
-    //
-    // Se excluyen los días que ya se pagaron como festivo trabajado: el día es
-    // uno solo y el doble no se cobra dos veces.
-    const _diasLab = diasLaborablesDe(t);
-    const descansosTrab = asist.filter(a =>
-      _trabajado(a) &&
-      !_diasLab.has(new Date(a.fecha + 'T00:00:00').getDay()) &&
-      !_festivoTrabajado(a)).length;
-    const pagoDescanso = calcularPagoDescansoSemanal(daily, descansosTrab);
-
-    // Percepciones base
-    const salBase   = parseFloat((daily * diasPagados).toFixed(2));
-    // Vales: el monto individual del trabajador prevalece; si no tiene y la
-    // empresa los otorga, aplicar la configuración de empresa
-    let vales = parseFloat(t.vales_despensa || 0);
-    if (!vales && prest.vales.activo) {
-      vales = prest.vales.tipo === 'pct'
-        ? parseFloat((salBase * prest.vales.valor).toFixed(2))
-        : parseFloat(prest.vales.valor.toFixed(2));
-    }
-    const bono      = parseFloat(t.bono_fijo      || 0);
-
-    // Prestaciones adicionales de previsión social (migración 18): premios
-    // de puntualidad/asistencia, ayuda de transporte, otras — SÍ forman
-    // parte de la percepción total (a diferencia del fondo de ahorro, que
-    // es una deducción/retención, no un ingreso adicional).
-    const prestacionesTrab = prestMap[t.id] || [];
-    const otrasPrestacionesMonto = parseFloat(prestacionesTrab.reduce((s, p) => s + (
-      p.modalidad === 'porcentaje_salario' ? salBase * (parseFloat(p.valor) || 0) / 100 : parseFloat(p.valor || 0)
-    ), 0).toFixed(2));
-
-    // Importe a cargo del patrón por los 3 primeros días de enfermedad general
-    // o recaída (prestación de empresa: el IMSS empieza a subsidiar el 4º día,
-    // Art. 96 LSS). Riesgo de trabajo y maternidad NO entran: el IMSS los
-    // cubre al 100% desde el primer día (Arts. 58 fr. I y 101 LSS) y pagarlos
-    // aquí los duplicaba. Ver clasificarIncapacidadPeriodo().
-    const incapacidadDias  = inc.diasACargoPatron;
-    const incapacidadMonto = incapacidadDias > 0
-      ? parseFloat((daily * incapacidadDias).toFixed(2)) : 0;
-
-    // Prima vacacional de los días de vacaciones que se gozan en este
-    // período (Art. 80 LFT: mínimo 25% del salario de esos días). Se
-    // cuentan solo los días hábiles (lunes a viernes) de la intersección
-    // entre cada solicitud aprobada y el período, igual criterio que usa
-    // vacaciones.js al capturar la solicitud — así, si una solicitud cruza
-    // dos períodos de pago, cada uno paga solo sus días sin duplicar ni
-    // dejar días sin prima.
-    let diasVacPeriodo = 0;
-    for (const v of (vacMap[t.id] || [])) {
-      const vIni  = new Date(v.fecha_inicio + 'T00:00:00');
-      const vFin  = new Date(v.fecha_fin + 'T00:00:00');
-      const start = new Date(Math.max(dIni, vIni));
-      const end   = new Date(Math.min(dFin, vFin));
-      // Días laborables del trabajador, no un lunes-viernes fijo (mismo
-      // criterio que vacaciones.js al capturar y aprobar la solicitud).
-      if (end >= start) diasVacPeriodo += contarDiasLaborables(start, end, t);
-    }
-    const primaVacGoce = parseFloat((diasVacPeriodo * daily * prest.primaVacPct).toFixed(2));
-
-    const totalPerc = parseFloat((salBase + vales + bono + montoHE + primaDom + primaFestivo + pagoDescanso + otrasPrestacionesMonto + incapacidadMonto + primaVacGoce).toFixed(2));
-
-    // Deducciones base
-    const montoFaltas      = parseFloat((daily * faltas).toFixed(2));
-    const montoFaltaJustif = parseFloat((daily * faltaJustif).toFixed(2));
-    const montoPSin        = parseFloat((daily * permisoSin).toFixed(2));
-    const montoSuspension  = parseFloat((daily * diasSuspension).toFixed(2));
-
-    // ── Deducciones especiales según config del trabajador ──────────────────
-
-    // Fondo de ahorro obrero (Art. 110 fr. IV LFT)
-    let fondoAhorroObrero   = 0;
-    let fondoAhorroPatronal = 0;
-    if (t.fondo_ahorro_activo) {
-      const pct = parseFloat(t.fondo_ahorro_pct || 0.13);
-      fondoAhorroObrero   = parseFloat((salBase * pct).toFixed(2));
-      fondoAhorroPatronal = fondoAhorroObrero; // patrón aporta igual (informativo)
-    }
-
-    // Desglose fiscal de previsión social (migración 18): qué integra al SBC
-    // (informativo, lo usa la Fase 5/SBC) y qué está exento/gravado para ISR.
-    // Va ANTES de retener: este bloque vivía después del cálculo del ISR, así
-    // que la parte exenta se guardaba en el recibo pero nunca salía de la base.
-    let prestacionesExento  = 0;
-    let prestacionesGravado = 0;
-    const prestacionesDetalle = [];
-    if (typeof desglosarPrestacion === 'function') {
-      if (vales > 0) {
-        const dv = desglosarPrestacion({ tipo:'vales_despensa', montoPeriodo:vales, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
-        prestacionesExento += dv.exentoISR; prestacionesGravado += dv.gravadoISR;
-        prestacionesDetalle.push({ tipo:'vales_despensa', ...dv });
-      }
-      if (fondoAhorroObrero > 0) {
-        const df = desglosarPrestacion({ tipo:'fondo_ahorro', montoPeriodo:fondoAhorroPatronal, aportacionTrabajador:fondoAhorroObrero, salarioBasePeriodo:salBase, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
-        prestacionesExento += df.exentoISR; prestacionesGravado += df.gravadoISR;
-        prestacionesDetalle.push({ tipo:'fondo_ahorro', ...df });
-      }
-      for (const p of prestacionesTrab) {
-        const montoP = p.modalidad === 'porcentaje_salario'
-          ? parseFloat((salBase * (parseFloat(p.valor)||0) / 100).toFixed(2))
-          : parseFloat(p.valor || 0);
-        const dp = desglosarPrestacion({ tipo:p.tipo, montoPeriodo:montoP, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
-        prestacionesExento += dp.exentoISR; prestacionesGravado += dp.gravadoISR;
-        prestacionesDetalle.push({ tipo:p.tipo, descripcion:p.tipo, montoAplicado: montoP, integraSBC: dp.integraSBC, exentoISR: dp.exentoISR, gravadoISR: dp.gravadoISR });
-      }
-    }
-    prestacionesExento  = parseFloat(prestacionesExento.toFixed(2));
-    prestacionesGravado = parseFloat(prestacionesGravado.toFixed(2));
-
-    // Días efectivamente devengados y base gravable: se descuentan las
-    // ausencias sin goce (faltas injustificadas, faltas justificadas y
-    // permisos sin goce). El ISR y las cuotas del IMSS se calculan sobre lo
-    // realmente percibido, NO sobre el salario de días que el trabajador no
-    // cobra: hacerlo sobre el bruto inflado le retiene de más (ISR progresivo
-    // y cuota obrera sobre un ingreso que nunca recibe).
-    //
-    // Y se resta la parte EXENTA del Art. 93 LISR (tiempo extra dentro del
-    // límite legal, prima dominical, prima vacacional y previsión social):
-    // gravarla completa era una sobre-retención en cada recibo.
-    const diasCotizados = Math.max(0, diasPagados - faltas - faltaJustif - permisoSin - diasSuspension);
-    const smgTrabajador = _smgVigente(t.smg_zone || 'general');
-    const exenciones = desglosarExencionesNomina({
-      montoHEDoble:          parseFloat((he.dobles  * horaOrdinaria * factorDoble).toFixed(2)),
-      montoHETriple:         parseFloat((he.triples * horaOrdinaria * factorTriple).toFixed(2)),
-      primaDominical:        primaDom,
-      domingosTrabajados:    domingosTrab,
-      // Art. 93 fr. I LISR exenta el 50% (tope 5 SMG/semana) tanto del tiempo
-      // extra como de "la prestación de servicios que se realice en los días
-      // de descanso": el festivo del Art. 75 y el descanso semanal del Art. 73
-      // comparten ese trato, así que entran juntos a la misma base.
-      primaFestivo:          parseFloat((primaFestivo + pagoDescanso).toFixed(2)),
-      primaVacacional:       primaVacGoce,
-      previsionSocialExenta: prestacionesExento,
-      diasPeriodo:           diasPagados,
-      salarioDiario:         daily,
-    }, UMA_DIARIA_2026, smgTrabajador);
-
-    const percDevengadas = parseFloat((totalPerc - montoFaltas - montoFaltaJustif - montoPSin - montoSuspension).toFixed(2));
-    const percGravable   = parseFloat(Math.max(0, percDevengadas - exenciones.exentoTotal).toFixed(2));
-
-    // IMSS obrero por ramos sobre el SBC diario (fallback: salario diario si el
-    // trabajador aún no tiene SBC calculado). Días cotizados = días devengados.
-    const sbcDiarioIMSS = parseFloat(t.sbc) > 0 ? parseFloat(t.sbc) : daily;
-    const imss        = typeof calcIMSSObrero === 'function'
-      ? calcIMSSObrero(sbcDiarioIMSS, diasCotizados, UMA_DIARIA_2026)
-      : parseFloat((percDevengadas * IMSS_OBRERO_PCT).toFixed(2));
-    const { isrNeto, subsidio: subsidioEmpleo } = calcISR(percGravable, t.periodo_salario || 'mensual');
-
-    // Costo patronal del período (migración 32) — informativo, no afecta el
-    // neto del trabajador: cuotas patronales IMSS (con la prima de riesgo de
-    // la empresa) e ISN estatal sobre las percepciones. El ISN grava la
-    // remuneración total, no la base de ISR: va sobre lo devengado.
-    const imssPatronal = typeof calcIMSSPatronal === 'function'
-      ? calcIMSSPatronal(sbcDiarioIMSS, diasCotizados, UMA_DIARIA_2026,
-                         CTX.empresa.prima_riesgo_pct, t.smg_zone || 'general', diasPagados).total
-      : 0;
-    const isnPeriodo   = parseFloat((percDevengadas * (parseFloat(CTX.empresa.isn_pct) || 0)).toFixed(2));
-
-    // Aportación patronal INFONAVIT 5% SBC — obligatoria para TODOS (Art. 29 fracc. II Ley INFONAVIT)
-    // No se descuenta al trabajador; es costo del patrón. Se registra informativo en el recibo.
-    // La base es el SBC (no el salario diario) y los días son los cotizados,
-    // igual que las cuotas patronales del IMSS y que costoTotalEmpleado().
-    const sdiInfonavit      = Math.min(sbcDiarioIMSS, SBC_TOPE_INFONAVIT);
-    const infonavitPatronal = parseFloat((sdiInfonavit * 0.05 * diasCotizados).toFixed(2));
-
-    // Descuentos/préstamos (INFONAVIT, FONACOT, pensión alimenticia, préstamo
-    // empresa) — migración 17: se calculan con calcularDescuentosPeriodo()
-    // (prioridad legal + tope Art. 110 fr. I) a partir de descuentos_trabajador.
-    // Si la migración no está aplicada o el trabajador no tiene filas ahí,
-    // se usa el mecanismo plano anterior (infonavit_activo/pension_activa)
-    // como respaldo, para no perder configuraciones no migradas.
-    let infonavitDescuento = 0;
-    let pensionAlimenticia = 0;
-    let prestamoEmpresa    = 0;
-    let descuentosDetalle  = [];
-
-    const descuentosTrab = descMap[t.id] || [];
-    if (descuentosDisponibles && descuentosTrab.length > 0) {
-      // Base del tope del Art. 110: lo devengado (no la base de ISR, que ya
-      // viene neta de exenciones y dejaría un margen de descuento artificial).
-      const { aplicados } = calcularDescuentosPeriodo(
-        descuentosTrab, percDevengadas, diasPagados, smgDiarioVigente, UMA_DIARIA_2026,
-        imss + isrNeto,    // el piso del mínimo se mide sobre el neto
-        // Días base de las modalidades proporcionales al tiempo (el factor VSM
-        // del INFONAVIT): los efectivamente devengados. Se calculaban sobre
-        // diasPagados, así que a quien faltó se le descontaba la cuota de días
-        // que no cobró. El piso del Art. 110 sigue midiéndose sobre los días
-        // del período completo, que es lo más protector para el trabajador.
-        diasCotizados);
-      for (const a of aplicados) {
-        const tipo = a.descuento.tipo;
-        if (tipo === 'infonavit') infonavitDescuento += a.montoAplicado;
-        else if (tipo === 'pension_alimenticia') pensionAlimenticia += a.montoAplicado;
-        else if (tipo === 'prestamo_empresa') prestamoEmpresa += a.montoAplicado;
-        else descuentosDetalle.push({
-          tipo, descripcion: a.descuento.descripcion, numero_credito: a.descuento.numero_credito,
-          monto: a.montoAplicado, recortado: a.recortado,
-        });
-        if (a.montoAplicado > 0) {
-          aplicacionesDescuento.push({
-            descuento_id: a.descuento.id,
-            empresa_id:   CTX.empresa.id,
-            periodo_id:   periodoId,
-            monto_aplicado: a.montoAplicado,
-            saldo_despues:  a.saldoDespues,
-            _descuentoRow: a.descuento,
-            _liquidado:    a.liquidado,
-          });
-        }
-      }
-    } else {
-      // Respaldo: mecanismo plano previo a la migración 17
-      if (t.infonavit_activo) {
-        const tipo = t.infonavit_tipo || 'cuota_fija';
-        const val  = parseFloat(t.infonavit_valor || 0);
-        if (tipo === 'factor')    infonavitDescuento = parseFloat((val * UMA_DIARIA_2026 * diasPagados).toFixed(2));
-        else if (tipo === 'pct')  infonavitDescuento = parseFloat((salBase * val).toFixed(2));
-        else                      infonavitDescuento = val;
-      }
-      if (t.pension_activa) {
-        const tipo = t.pension_tipo || 'fijo';
-        const val  = parseFloat(t.pension_valor || 0);
-        if (tipo === 'pct') {
-          const netoBase = totalPerc - montoFaltas - montoPSin - imss - isrNeto - fondoAhorroObrero - infonavitDescuento;
-          pensionAlimenticia = parseFloat((Math.max(0, netoBase) * val).toFixed(2));
-        } else {
-          pensionAlimenticia = val;
-        }
-      }
-    }
-
-    const totalDed = parseFloat((
-      montoFaltas + montoFaltaJustif + montoPSin + imss + isrNeto + fondoAhorroObrero +
-      infonavitDescuento + pensionAlimenticia + prestamoEmpresa +
-      descuentosDetalle.reduce((s, d) => s + d.monto, 0)
-    ).toFixed(2));
-    const neto = parseFloat((totalPerc - totalDed).toFixed(2));
-
-    // Pago mixto (Fase 6.4): snapshot de trabajadores.metodo_pago/monto_efectivo
-    // (independiente de forma_pago, que solo redacta el contrato). Se topa al
-    // neto del período para no generar una transferencia negativa si el monto
-    // en efectivo configurado excede lo que este período realmente paga.
-    const metodoPagoRecibo   = t.metodo_pago || 'transferencia';
-    const montoEfectivoRecibo = metodoPagoRecibo === 'efectivo'
-      ? neto
-      : metodoPagoRecibo === 'mixto'
-        ? Math.min(parseFloat(t.monto_efectivo || 0), Math.max(0, neto))
-        : 0;
-
-    recibos.push({
-      empresa_id:           CTX.empresa.id,
-      trabajador_id:        t.id,
-      periodo_id:           periodoId,
-      salario_base:         salBase,
-      // Días que cubre el salario base. El recibo lo imprime como el
-      // multiplicador ("N días × salario diario"), así que debe cuadrar
-      // exactamente con salario_base. Las faltas van aparte, como deducción.
-      dias_laborados:       diasPagados,
-      // Prestación de empresa por los 3 primeros días de enfermedad general
-      // (el subsidio del IMSS empieza el 4º día, Art. 96 LSS).
-      otros_ingresos:       incapacidadMonto,
-      dias_incapacidad:     inc.diasSuspendidos,
-      dias_paternidad:      inc.diasPaternidad,
-      incapacidad_detalle:  inc.detalle,
-      horas_extra:          horasExtra,
-      horas_extra_dobles:   horasExtraDbl,
-      horas_extra_triples:  horasExtraTpl,
-      monto_horas_extra:    montoHE,
-      prima_dominical:      primaDom,
-      prima_festivo:        primaFestivo,
-      dias_festivo_trab:    festivosTrab,
-      // Art. 73 LFT — salario doble por el servicio en día de descanso semanal
-      pago_descanso:        pagoDescanso,
-      dias_descanso_trab:   descansosTrab,
-      // Previsión social del período (premios, ayudas): entraba a
-      // total_percepciones pero no tenía columna propia, así que el recibo
-      // impreso no podía desglosarla y sus tablas no cuadraban.
-      otras_prestaciones:   otrasPrestacionesMonto,
-      prima_vacacional:     primaVacGoce,
-      vales_despensa:       vales,
-      bonos:                bono,
-      total_percepciones:   totalPerc,
-      dias_falta:           faltas,
-      monto_faltas:         montoFaltas,
-      dias_falta_justif:    faltaJustif,
-      monto_falta_justif:   montoFaltaJustif,
-      dias_permiso_sin:     permisoSin,
-      monto_permiso_sin:    montoPSin,
-      dias_suspension:      diasSuspension,
-      monto_suspension:     montoSuspension,
-      cuota_imss:           imss,
-      isr_retenido:         isrNeto,
-      subsidio_empleo:      subsidioEmpleo,
-      imss_patronal:        imssPatronal,
-      infonavit_patronal:   infonavitPatronal,
-      isn:                  isnPeriodo,
-      // Regenerar el período resetea el ajuste anual: el módulo de ajuste
-      // (Art. 97) debe volver a aplicarse para mantener el neto consistente.
-      ajuste_anual_isr:     0,
-      fondo_ahorro_obrero:  fondoAhorroObrero,
-      fondo_ahorro_patronal:fondoAhorroPatronal,
-      infonavit_descuento:  infonavitDescuento,
-      infonavit_tipo:       t.infonavit_tipo || null,
-      infonavit_valor:      parseFloat(t.infonavit_valor || 0),
-      pension_alimenticia:  pensionAlimenticia,
-      pension_tipo:         t.pension_tipo || null,
-      prestamo_empresa:     prestamoEmpresa,
-      descuentos_detalle:   descuentosDetalle,
-      prestaciones_exento:  prestacionesExento,
-      prestaciones_gravado: prestacionesGravado,
-      prestaciones_detalle: prestacionesDetalle,
-      // Base del ISR del período, ya separada (migración 49). El ajuste anual
-      // del Art. 97 la necesita: sumar total_percepciones incluía los exentos
-      // y calculaba un impuesto del ejercicio que nadie debía.
-      percepciones_exentas:  exenciones.exentoTotal,
-      percepciones_gravadas: percGravable,
-      exenciones_detalle:    exenciones.detalle,
-      total_deducciones:    totalDed,
-      neto_pagar:           neto,
-      forma_pago:           t.forma_pago || 'deposito',
-      cuenta_bancaria:      t.clabe_interbancaria || t.cuenta_bancaria || null,
-      metodo_pago:          metodoPagoRecibo,
-      monto_efectivo:       montoEfectivoRecibo,
-      folio:                `NOM-${Date.now()}-${t.id.slice(-4)}`,
-      estado:               'borrador',
-    });
+    const calculado = _calcularReciboTrabajador(t, ctxRecibo);
+    if (!calculado) { omitidosPorVigencia.push(t.nombre); continue; }
+    recibos.push(calculado.recibo);
+    aplicacionesDescuento.push(...calculado.aplicaciones);
   }
 
   if (omitidosPorVigencia.length) {
