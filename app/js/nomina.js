@@ -1929,6 +1929,128 @@ async function cargarHistorialTrabajador(trabId) {
  * Si devuelve recibo, `aplicaciones` trae los descuentos que se aplicaron,
  * que quien llama acumula para escribirlos tras el upsert.
  */
+/**
+ * Desglose fiscal de la previsión social del período (migración 18).
+ *
+ * Separa qué parte de vales, fondo de ahorro y prestaciones adicionales está
+ * exenta de ISR y cuál grava. Va ANTES de retener: este bloque vivía después
+ * del cálculo del ISR, así que la parte exenta se guardaba en el recibo pero
+ * nunca salía de la base.
+ */
+function _desglosarPrevisionSocial(prestacionesTrab, base, UMA_DIARIA_2026) {
+  const { vales, fondoAhorroObrero, fondoAhorroPatronal, salBase, diasPagados, daily } = base;
+
+  let prestacionesExento  = 0;
+  let prestacionesGravado = 0;
+  const prestacionesDetalle = [];
+  if (typeof desglosarPrestacion === 'function') {
+    if (vales > 0) {
+      const dv = desglosarPrestacion({ tipo:'vales_despensa', montoPeriodo:vales, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
+      prestacionesExento += dv.exentoISR; prestacionesGravado += dv.gravadoISR;
+      prestacionesDetalle.push({ tipo:'vales_despensa', ...dv });
+    }
+    if (fondoAhorroObrero > 0) {
+      const df = desglosarPrestacion({ tipo:'fondo_ahorro', montoPeriodo:fondoAhorroPatronal, aportacionTrabajador:fondoAhorroObrero, salarioBasePeriodo:salBase, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
+      prestacionesExento += df.exentoISR; prestacionesGravado += df.gravadoISR;
+      prestacionesDetalle.push({ tipo:'fondo_ahorro', ...df });
+    }
+    for (const p of prestacionesTrab) {
+      const montoP = p.modalidad === 'porcentaje_salario'
+        ? parseFloat((salBase * (parseFloat(p.valor)||0) / 100).toFixed(2))
+        : parseFloat(p.valor || 0);
+      const dp = desglosarPrestacion({ tipo:p.tipo, montoPeriodo:montoP, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
+      prestacionesExento += dp.exentoISR; prestacionesGravado += dp.gravadoISR;
+      prestacionesDetalle.push({ tipo:p.tipo, descripcion:p.tipo, montoAplicado: montoP, integraSBC: dp.integraSBC, exentoISR: dp.exentoISR, gravadoISR: dp.gravadoISR });
+    }
+  }
+  prestacionesExento  = parseFloat(prestacionesExento.toFixed(2));
+  prestacionesGravado = parseFloat(prestacionesGravado.toFixed(2));
+
+  return { prestacionesExento, prestacionesGravado, prestacionesDetalle };
+}
+
+/**
+ * Descuentos y préstamos del período (INFONAVIT, FONACOT, pensión
+ * alimenticia, préstamo de empresa).
+ *
+ * Devuelve también las aplicaciones que quien llama debe registrar en
+ * descuentos_aplicados para descontar el saldo del crédito.
+ */
+function _descuentosDelPeriodo(t, ctx, base) {
+  const { descMap, descuentosDisponibles, smgDiarioVigente, UMA_DIARIA_2026, empresa, periodoId } = ctx;
+  const { percDevengadas, diasPagados, diasCotizados, imss, isrNeto,
+          totalPerc, montoFaltas, montoPSin, fondoAhorroObrero, salBase } = base;
+  const aplicaciones = [];
+
+  // Descuentos/préstamos (INFONAVIT, FONACOT, pensión alimenticia, préstamo
+  // empresa) — migración 17: se calculan con calcularDescuentosPeriodo()
+  // (prioridad legal + tope Art. 110 fr. I) a partir de descuentos_trabajador.
+  // Si la migración no está aplicada o el trabajador no tiene filas ahí,
+  // se usa el mecanismo plano anterior (infonavit_activo/pension_activa)
+  // como respaldo, para no perder configuraciones no migradas.
+  let infonavitDescuento = 0;
+  let pensionAlimenticia = 0;
+  let prestamoEmpresa    = 0;
+  let descuentosDetalle  = [];
+
+  const descuentosTrab = descMap[t.id] || [];
+  if (descuentosDisponibles && descuentosTrab.length > 0) {
+    // Base del tope del Art. 110: lo devengado (no la base de ISR, que ya
+    // viene neta de exenciones y dejaría un margen de descuento artificial).
+    const { aplicados } = calcularDescuentosPeriodo(
+      descuentosTrab, percDevengadas, diasPagados, smgDiarioVigente, UMA_DIARIA_2026,
+      imss + isrNeto,    // el piso del mínimo se mide sobre el neto
+      // Días base de las modalidades proporcionales al tiempo (el factor VSM
+      // del INFONAVIT): los efectivamente devengados. Se calculaban sobre
+      // diasPagados, así que a quien faltó se le descontaba la cuota de días
+      // que no cobró. El piso del Art. 110 sigue midiéndose sobre los días
+      // del período completo, que es lo más protector para el trabajador.
+      diasCotizados);
+    for (const a of aplicados) {
+      const tipo = a.descuento.tipo;
+      if (tipo === 'infonavit') infonavitDescuento += a.montoAplicado;
+      else if (tipo === 'pension_alimenticia') pensionAlimenticia += a.montoAplicado;
+      else if (tipo === 'prestamo_empresa') prestamoEmpresa += a.montoAplicado;
+      else descuentosDetalle.push({
+        tipo, descripcion: a.descuento.descripcion, numero_credito: a.descuento.numero_credito,
+        monto: a.montoAplicado, recortado: a.recortado,
+      });
+      if (a.montoAplicado > 0) {
+        aplicaciones.push({
+          descuento_id: a.descuento.id,
+          empresa_id:   empresa.id,
+          periodo_id:   periodoId,
+          monto_aplicado: a.montoAplicado,
+          saldo_despues:  a.saldoDespues,
+          _descuentoRow: a.descuento,
+          _liquidado:    a.liquidado,
+        });
+      }
+    }
+  } else {
+    // Respaldo: mecanismo plano previo a la migración 17
+    if (t.infonavit_activo) {
+      const tipo = t.infonavit_tipo || 'cuota_fija';
+      const val  = parseFloat(t.infonavit_valor || 0);
+      if (tipo === 'factor')    infonavitDescuento = parseFloat((val * UMA_DIARIA_2026 * diasPagados).toFixed(2));
+      else if (tipo === 'pct')  infonavitDescuento = parseFloat((salBase * val).toFixed(2));
+      else                      infonavitDescuento = val;
+    }
+    if (t.pension_activa) {
+      const tipo = t.pension_tipo || 'fijo';
+      const val  = parseFloat(t.pension_valor || 0);
+      if (tipo === 'pct') {
+        const netoBase = totalPerc - montoFaltas - montoPSin - imss - isrNeto - fondoAhorroObrero - infonavitDescuento;
+        pensionAlimenticia = parseFloat((Math.max(0, netoBase) * val).toFixed(2));
+      } else {
+        pensionAlimenticia = val;
+      }
+    }
+  }
+
+  return { infonavitDescuento, pensionAlimenticia, prestamoEmpresa, descuentosDetalle, aplicaciones };
+}
+
 function _calcularReciboTrabajador(t, ctx) {
   const {
     periodoId, fechaIni, fechaFin, dIni, dFin, empresa, prest,
@@ -2132,31 +2254,10 @@ function _calcularReciboTrabajador(t, ctx) {
   // (informativo, lo usa la Fase 5/SBC) y qué está exento/gravado para ISR.
   // Va ANTES de retener: este bloque vivía después del cálculo del ISR, así
   // que la parte exenta se guardaba en el recibo pero nunca salía de la base.
-  let prestacionesExento  = 0;
-  let prestacionesGravado = 0;
-  const prestacionesDetalle = [];
-  if (typeof desglosarPrestacion === 'function') {
-    if (vales > 0) {
-      const dv = desglosarPrestacion({ tipo:'vales_despensa', montoPeriodo:vales, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
-      prestacionesExento += dv.exentoISR; prestacionesGravado += dv.gravadoISR;
-      prestacionesDetalle.push({ tipo:'vales_despensa', ...dv });
-    }
-    if (fondoAhorroObrero > 0) {
-      const df = desglosarPrestacion({ tipo:'fondo_ahorro', montoPeriodo:fondoAhorroPatronal, aportacionTrabajador:fondoAhorroObrero, salarioBasePeriodo:salBase, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
-      prestacionesExento += df.exentoISR; prestacionesGravado += df.gravadoISR;
-      prestacionesDetalle.push({ tipo:'fondo_ahorro', ...df });
-    }
-    for (const p of prestacionesTrab) {
-      const montoP = p.modalidad === 'porcentaje_salario'
-        ? parseFloat((salBase * (parseFloat(p.valor)||0) / 100).toFixed(2))
-        : parseFloat(p.valor || 0);
-      const dp = desglosarPrestacion({ tipo:p.tipo, montoPeriodo:montoP, diasPeriodo: diasPagados }, daily, UMA_DIARIA_2026);
-      prestacionesExento += dp.exentoISR; prestacionesGravado += dp.gravadoISR;
-      prestacionesDetalle.push({ tipo:p.tipo, descripcion:p.tipo, montoAplicado: montoP, integraSBC: dp.integraSBC, exentoISR: dp.exentoISR, gravadoISR: dp.gravadoISR });
-    }
-  }
-  prestacionesExento  = parseFloat(prestacionesExento.toFixed(2));
-  prestacionesGravado = parseFloat(prestacionesGravado.toFixed(2));
+    const { prestacionesExento, prestacionesGravado, prestacionesDetalle } =
+      _desglosarPrevisionSocial(prestacionesTrab, {
+        vales, fondoAhorroObrero, fondoAhorroPatronal, salBase, diasPagados, daily,
+      }, UMA_DIARIA_2026);
 
   // Días efectivamente devengados y base gravable: se descuentan las
   // ausencias sin goce (faltas injustificadas, faltas justificadas y
@@ -2214,71 +2315,16 @@ function _calcularReciboTrabajador(t, ctx) {
   const sdiInfonavit      = Math.min(sbcDiarioIMSS, SBC_TOPE_INFONAVIT);
   const infonavitPatronal = parseFloat((sdiInfonavit * 0.05 * diasCotizados).toFixed(2));
 
-  // Descuentos/préstamos (INFONAVIT, FONACOT, pensión alimenticia, préstamo
-  // empresa) — migración 17: se calculan con calcularDescuentosPeriodo()
-  // (prioridad legal + tope Art. 110 fr. I) a partir de descuentos_trabajador.
-  // Si la migración no está aplicada o el trabajador no tiene filas ahí,
-  // se usa el mecanismo plano anterior (infonavit_activo/pension_activa)
-  // como respaldo, para no perder configuraciones no migradas.
-  let infonavitDescuento = 0;
-  let pensionAlimenticia = 0;
-  let prestamoEmpresa    = 0;
-  let descuentosDetalle  = [];
-
-  const descuentosTrab = descMap[t.id] || [];
-  if (descuentosDisponibles && descuentosTrab.length > 0) {
-    // Base del tope del Art. 110: lo devengado (no la base de ISR, que ya
-    // viene neta de exenciones y dejaría un margen de descuento artificial).
-    const { aplicados } = calcularDescuentosPeriodo(
-      descuentosTrab, percDevengadas, diasPagados, smgDiarioVigente, UMA_DIARIA_2026,
-      imss + isrNeto,    // el piso del mínimo se mide sobre el neto
-      // Días base de las modalidades proporcionales al tiempo (el factor VSM
-      // del INFONAVIT): los efectivamente devengados. Se calculaban sobre
-      // diasPagados, así que a quien faltó se le descontaba la cuota de días
-      // que no cobró. El piso del Art. 110 sigue midiéndose sobre los días
-      // del período completo, que es lo más protector para el trabajador.
-      diasCotizados);
-    for (const a of aplicados) {
-      const tipo = a.descuento.tipo;
-      if (tipo === 'infonavit') infonavitDescuento += a.montoAplicado;
-      else if (tipo === 'pension_alimenticia') pensionAlimenticia += a.montoAplicado;
-      else if (tipo === 'prestamo_empresa') prestamoEmpresa += a.montoAplicado;
-      else descuentosDetalle.push({
-        tipo, descripcion: a.descuento.descripcion, numero_credito: a.descuento.numero_credito,
-        monto: a.montoAplicado, recortado: a.recortado,
-      });
-      if (a.montoAplicado > 0) {
-        aplicaciones.push({
-          descuento_id: a.descuento.id,
-          empresa_id:   empresa.id,
-          periodo_id:   periodoId,
-          monto_aplicado: a.montoAplicado,
-          saldo_despues:  a.saldoDespues,
-          _descuentoRow: a.descuento,
-          _liquidado:    a.liquidado,
-        });
-      }
-    }
-  } else {
-    // Respaldo: mecanismo plano previo a la migración 17
-    if (t.infonavit_activo) {
-      const tipo = t.infonavit_tipo || 'cuota_fija';
-      const val  = parseFloat(t.infonavit_valor || 0);
-      if (tipo === 'factor')    infonavitDescuento = parseFloat((val * UMA_DIARIA_2026 * diasPagados).toFixed(2));
-      else if (tipo === 'pct')  infonavitDescuento = parseFloat((salBase * val).toFixed(2));
-      else                      infonavitDescuento = val;
-    }
-    if (t.pension_activa) {
-      const tipo = t.pension_tipo || 'fijo';
-      const val  = parseFloat(t.pension_valor || 0);
-      if (tipo === 'pct') {
-        const netoBase = totalPerc - montoFaltas - montoPSin - imss - isrNeto - fondoAhorroObrero - infonavitDescuento;
-        pensionAlimenticia = parseFloat((Math.max(0, netoBase) * val).toFixed(2));
-      } else {
-        pensionAlimenticia = val;
-      }
-    }
-  }
+    // Descuentos y préstamos del período (migración 17): prioridad legal y
+    // tope del Art. 110 fr. I LFT.
+    const {
+      infonavitDescuento, pensionAlimenticia, prestamoEmpresa, descuentosDetalle,
+      aplicaciones: aplicacionesDelPeriodo,
+    } = _descuentosDelPeriodo(t, ctx, {
+      percDevengadas, diasPagados, diasCotizados, imss, isrNeto,
+      totalPerc, montoFaltas, montoPSin, fondoAhorroObrero, salBase,
+    });
+    aplicaciones.push(...aplicacionesDelPeriodo);
 
   const totalDed = parseFloat((
     montoFaltas + montoFaltaJustif + montoPSin + imss + isrNeto + fondoAhorroObrero +
@@ -2379,25 +2425,19 @@ function _calcularReciboTrabajador(t, ctx) {
   return { recibo, aplicaciones };
 }
 
-async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, opts = {}) {
-  // Filtrar trabajadores por sucursal si aplica
-  let trabs = _N.trabajadores;
-  if (sucursalId) trabs = trabs.filter(t => t.sucursal_id === sucursalId);
-
-  // Filtrado por frecuencia de pago:
-  //  · opts.soloTrabajadorIds → regeneración: solo los que ya tienen recibo
-  //    en el período (no agrega ni quita trabajadores).
-  //  · opts.tipoPeriodo (sin incluirTodos) → generación inicial: solo los
-  //    trabajadores cuya frecuencia de pago coincide con el tipo del período
-  //    (un período quincenal no debe generar recibos de 15 días a un semanal
-  //    o mensual — eso mezclaba frecuencias y retenciones de ISR).
-  if (opts.soloTrabajadorIds) {
-    const set = new Set(opts.soloTrabajadorIds);
-    trabs = trabs.filter(t => set.has(t.id));
-  } else if (opts.tipoPeriodo && !opts.incluirTodos) {
-    trabs = trabs.filter(t => (t.periodo_salario || 'mensual') === opts.tipoPeriodo);
-  }
-
+/**
+ * Trae de la base TODO lo que el período necesita, en un puñado de queries en
+ * vez de una por trabajador, y lo deja indexado por trabajador.
+ *
+ * Casi cada consulta trae su tolerancia a que una migración no esté aplicada:
+ * la app tiene que seguir generando nómina en una base que va un par de
+ * migraciones atrás, degradando la prestación que falte en vez de reventar.
+ *
+ * Devuelve el contexto listo para _calcularReciboTrabajador y el mapa de lo
+ * que este período ya había descontado antes (para poder recalcularlo sin
+ * volver a cobrar el crédito).
+ */
+async function _precargarDatosPeriodo(trabs, periodoId, fechaIni, fechaFin) {
   // Prestaciones particulares de la empresa (fallback a mínimos de ley)
   const prest = prestacionesEmpresa();
 
@@ -2471,7 +2511,6 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
   });
 
   const smgDiarioVigente = _smgVigente('general');
-  const aplicacionesDescuento = []; // se insertan en descuentos_aplicados tras el upsert de recibos
 
   // Prestaciones adicionales de previsión social (migración 18): premios de
   // puntualidad/asistencia, ayuda de transporte, otras. Vales de despensa y
@@ -2571,107 +2610,121 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
   const UMA_DIARIA_2026    = _umaVigente();
   const SBC_TOPE_INFONAVIT = 25 * UMA_DIARIA_2026; // tope Art. 29 Ley INFONAVIT
 
-  const recibos = [];
-  const omitidosPorVigencia = [];
-  // Todo lo que el cálculo de un recibo necesita, reunido una sola vez.
-  const ctxRecibo = {
-    periodoId, fechaIni, fechaFin, dIni, dFin, prest,
-    empresa: CTX.empresa,
-    asistMap, incapMap, heMap, vacMap, prestMap, descMap,
-    UMA_DIARIA_2026, SBC_TOPE_INFONAVIT, smgDiarioVigente, topeHEDoble,
-    descuentosDisponibles,
+  return {
+    prevAplicadoMap,
+    ctxRecibo: {
+      periodoId, fechaIni, fechaFin, dIni, dFin, prest,
+      empresa: CTX.empresa,
+      asistMap, incapMap, heMap, vacMap, prestMap, descMap,
+      UMA_DIARIA_2026, SBC_TOPE_INFONAVIT, smgDiarioVigente, topeHEDoble,
+      descuentosDisponibles,
+    },
   };
+}
 
-  for (const t of trabs) {
-    const calculado = _calcularReciboTrabajador(t, ctxRecibo);
-    if (!calculado) { omitidosPorVigencia.push(t.nombre); continue; }
-    recibos.push(calculado.recibo);
-    aplicacionesDescuento.push(...calculado.aplicaciones);
-  }
+/**
+ * Guarda los recibos del período.
+ *
+ * La cascada de reintentos existe porque una base sin la migración N rechaza
+ * el insert entero por una columna que no existe. En vez de perder la nómina
+ * completa se reintenta sin esa columna: el neto ya está bien calculado y lo
+ * único que se pierde es el desglose que imprime el recibo.
+ */
+/**
+ * Columnas que se pueden sacrificar si la migración que las creó no está
+ * aplicada todavía, en el orden en que se intentan.
+ *
+ * Una base sin la migración N rechaza el insert ENTERO por una columna que no
+ * existe: sin esta tabla se perdería la nómina completa. Sacrificar la columna
+ * no altera ningún importe — el neto ya viene calculado y estos campos son el
+ * desglose que imprime el recibo.
+ *
+ * Al agregar una columna nueva a recibos_nomina, agregar aquí su renglón: es
+ * lo que permite desplegar la app antes que la migración.
+ */
+const _COLUMNAS_TOLERADAS = [
+  {
+    patron:   /pago_descanso|dias_descanso_trab|dias_festivo_trab|otras_prestaciones/i,
+    columnas: ['pago_descanso', 'dias_descanso_trab', 'dias_festivo_trab', 'otras_prestaciones'],
+    aviso:    'Columnas de la migración 52 no existen — aplica 52_migration_descanso_trabajado.sql. Los importes son correctos; el recibo no podrá desglosarlos.',
+  },
+  {
+    patron:   /horas_extra_(dobles|triples)|percepciones_(exentas|gravadas)|exenciones_detalle|dias_(incapacidad|paternidad)|incapacidad_detalle/i,
+    columnas: ['horas_extra_dobles', 'horas_extra_triples', 'percepciones_exentas',
+               'percepciones_gravadas', 'exenciones_detalle', 'dias_incapacidad',
+               'dias_paternidad', 'incapacidad_detalle'],
+    aviso:    'Columnas de las migraciones 49/50 no existen — aplícalas. Los cálculos ya son correctos; solo no se guarda el desglose.',
+  },
+  {
+    patron:   /metodo_pago|monto_efectivo/i,
+    columnas: ['metodo_pago', 'monto_efectivo'],
+    aviso:    'Columnas recibos_nomina.metodo_pago/monto_efectivo no existen — aplica la migración 35_migration_nomina_extras.sql',
+  },
+  {
+    patron:   /imss_patronal|infonavit_patronal|subsidio_empleo|ajuste_anual_isr|"isn"|column .*isn/i,
+    columnas: ['imss_patronal', 'infonavit_patronal', 'isn', 'subsidio_empleo', 'ajuste_anual_isr'],
+    aviso:    'Columnas patronales de recibos_nomina no existen — aplica la migración 32_migration_fiscal_patronal.sql',
+  },
+  {
+    patron:   /prestaciones_(exento|gravado|detalle)/i,
+    columnas: ['prestaciones_exento', 'prestaciones_gravado', 'prestaciones_detalle'],
+    aviso:    'Columnas recibos_nomina.prestaciones_* no existen — aplica la migración 18_migration_prestaciones_fiscal.sql',
+  },
+  {
+    patron:   /descuentos_detalle/i,
+    columnas: ['descuentos_detalle'],
+    aviso:    'Columna recibos_nomina.descuentos_detalle no existe — aplica la migración 17_migration_prestamos_descuentos.sql',
+  },
+  {
+    patron:   /prima_festivo/i,
+    columnas: ['prima_festivo'],
+    aviso:    'Columna recibos_nomina.prima_festivo no existe — aplica la migración 15_migration_festivos.sql',
+  },
+  {
+    // Sin la 14 tampoco existe prima_festivo: se quitan las dos.
+    patron:   /prima_dominical/i,
+    columnas: ['prima_dominical', 'prima_festivo'],
+    aviso:    'Columna recibos_nomina.prima_dominical no existe — aplica la migración 14_migration_prestaciones.sql',
+  },
+];
 
-  if (omitidosPorVigencia.length) {
-    console.info(`Sin recibo por no traslapar con el período (alta posterior o baja anterior): ${omitidosPorVigencia.join(', ')}`);
-  }
-
-  // Upsert masivo
+async function _upsertRecibos(filas) {
   const { error } = await _sbN()
     .from('recibos_nomina')
-    .upsert(recibos, { onConflict: 'trabajador_id,periodo_id' });
-  if (error) {
-    // Tolerancia: si la migración 52 no está aplicada, reintentar sin las
-    // columnas del Art. 73 y del desglose de previsión social. El cálculo del
-    // neto ya es correcto (van dentro de total_percepciones); lo único que se
-    // pierde es el desglose que imprime el recibo.
-    if (/pago_descanso|dias_descanso_trab|dias_festivo_trab|otras_prestaciones/i.test(error.message || '')) {
-      console.warn('Columnas de la migración 52 no existen — aplica 52_migration_descanso_trabajado.sql. Los importes son correctos; el recibo no podrá desglosarlos.');
-      const sin52 = recibos.map(({ pago_descanso, dias_descanso_trab, dias_festivo_trab,
-        otras_prestaciones, ...resto }) => resto);
-      const { error: err52 } = await _sbN()
-        .from('recibos_nomina')
-        .upsert(sin52, { onConflict: 'trabajador_id,periodo_id' });
-      if (err52) throw err52;
-    // Tolerancia: si la migración 35 no está aplicada, reintentar sin las columnas de pago mixto
-    } else if (/horas_extra_(dobles|triples)|percepciones_(exentas|gravadas)|exenciones_detalle|dias_(incapacidad|paternidad)|incapacidad_detalle/i.test(error.message || '')) {
-      console.warn('Columnas de las migraciones 49/50 no existen — aplícalas. Los cálculos ya son correctos; solo no se guarda el desglose.');
-      const sin49 = recibos.map(({ horas_extra_dobles, horas_extra_triples,
-        percepciones_exentas, percepciones_gravadas, exenciones_detalle,
-        dias_incapacidad, dias_paternidad, incapacidad_detalle, ...resto }) => resto);
-      const { error: err49 } = await _sbN()
-        .from('recibos_nomina')
-        .upsert(sin49, { onConflict: 'trabajador_id,periodo_id' });
-      if (err49) throw err49;
-    } else if (/metodo_pago|monto_efectivo/i.test(error.message || '')) {
-      console.warn('Columnas recibos_nomina.metodo_pago/monto_efectivo no existen — aplica la migración 35_migration_nomina_extras.sql');
-      const sinPagoMixto = recibos.map(({ metodo_pago, monto_efectivo, ...resto }) => resto);
-      const { error: err35 } = await _sbN()
-        .from('recibos_nomina')
-        .upsert(sinPagoMixto, { onConflict: 'trabajador_id,periodo_id' });
-      if (err35) throw err35;
-    // Tolerancia: si la migración 32 no está aplicada, reintentar sin las columnas patronales
-    } else if (/imss_patronal|infonavit_patronal|subsidio_empleo|ajuste_anual_isr|"isn"|column .*isn/i.test(error.message || '')) {
-      console.warn('Columnas patronales de recibos_nomina no existen — aplica la migración 32_migration_fiscal_patronal.sql');
-      const sinPat = recibos.map(({ imss_patronal, infonavit_patronal, isn, subsidio_empleo, ajuste_anual_isr, ...resto }) => resto);
-      const { error: err32 } = await _sbN()
-        .from('recibos_nomina')
-        .upsert(sinPat, { onConflict: 'trabajador_id,periodo_id' });
-      if (err32) throw err32;
-    // Tolerancia: si la migración 18 no está aplicada, reintentar sin las columnas de prestaciones fiscales
-    } else if (/prestaciones_(exento|gravado|detalle)/i.test(error.message || '')) {
-      console.warn('Columnas recibos_nomina.prestaciones_* no existen — aplica la migración 18_migration_prestaciones_fiscal.sql');
-      const sinPrest = recibos.map(({ prestaciones_exento, prestaciones_gravado, prestaciones_detalle, ...resto }) => resto);
-      const { error: err2 } = await _sbN()
-        .from('recibos_nomina')
-        .upsert(sinPrest, { onConflict: 'trabajador_id,periodo_id' });
-      if (err2) throw err2;
-    // Tolerancia: si la migración 17 no está aplicada, reintentar sin descuentos_detalle/prestamo_empresa
-    } else if (/descuentos_detalle/i.test(error.message || '')) {
-      console.warn('Columna recibos_nomina.descuentos_detalle no existe — aplica la migración 17_migration_prestamos_descuentos.sql');
-      const sinDD = recibos.map(({ descuentos_detalle, ...resto }) => resto);
-      const { error: err2 } = await _sbN()
-        .from('recibos_nomina')
-        .upsert(sinDD, { onConflict: 'trabajador_id,periodo_id' });
-      if (err2) throw err2;
-    // Tolerancia: si la migración 15 no está aplicada, reintentar sin prima_festivo
-    } else if (/prima_festivo/i.test(error.message || '')) {
-      console.warn('Columna recibos_nomina.prima_festivo no existe — aplica la migración 15_migration_festivos.sql');
-      const sinPF = recibos.map(({ prima_festivo, ...resto }) => resto);
-      const { error: err2 } = await _sbN()
-        .from('recibos_nomina')
-        .upsert(sinPF, { onConflict: 'trabajador_id,periodo_id' });
-      if (err2) throw err2;
-    // Tolerancia: si la migración 14 no está aplicada, reintentar sin prima_dominical
-    } else if (/prima_dominical/i.test(error.message || '')) {
-      console.warn('Columna recibos_nomina.prima_dominical no existe — aplica la migración 14_migration_prestaciones.sql');
-      const sinPD = recibos.map(({ prima_dominical, prima_festivo, ...resto }) => resto);
-      const { error: err2 } = await _sbN()
-        .from('recibos_nomina')
-        .upsert(sinPD, { onConflict: 'trabajador_id,periodo_id' });
-      if (err2) throw err2;
-    } else {
-      throw error;
-    }
-  }
+    .upsert(filas, { onConflict: 'trabajador_id,periodo_id' });
+  return error;
+}
 
+/**
+ * Guarda los recibos del período, reintentando sin la columna que la base
+ * todavía no tiene. Ver _COLUMNAS_TOLERADAS.
+ */
+async function _upsertRecibosTolerante(recibos) {
+  const error = await _upsertRecibos(recibos);
+  if (!error) return;
+
+  const tolerancia = _COLUMNAS_TOLERADAS.find(t => t.patron.test(error.message || ''));
+  if (!tolerancia) throw error;
+
+  console.warn(tolerancia.aviso);
+  const recortados = recibos.map(r => {
+    const copia = { ...r };
+    for (const columna of tolerancia.columnas) delete copia[columna];
+    return copia;
+  });
+
+  const errorReintento = await _upsertRecibos(recortados);
+  if (errorReintento) throw errorReintento;
+}
+
+/**
+ * Cierra los descuentos del período: registra lo aplicado, revierte lo que
+ * antes se aplicó y ahora ya no toca, y actualiza el saldo de cada crédito.
+ *
+ * Es lo que hace que "Recalcular todo" sea idempotente. Sin esto, cada
+ * corrida volvía a descontar el crédito del trabajador.
+ */
+async function _reconciliarDescuentos(aplicacionesDescuento, prevAplicadoMap, periodoId) {
   // Historial de descuentos aplicados (migración 17): UPSERT por
   // (descuento_id, periodo_id) — migración 25 agregó ese constraint único —
   // para que recalcular el mismo período sea idempotente: ya no vuelve a
@@ -2721,6 +2774,49 @@ async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, o
       if (errAlerta) console.warn('No se pudo generar la alerta de liquidación:', errAlerta.message);
     }
   }
+}
+
+async function generarNominaPeriodo(periodoId, fechaIni, fechaFin, sucursalId, opts = {}) {
+  // Filtrar trabajadores por sucursal si aplica
+  let trabs = _N.trabajadores;
+  if (sucursalId) trabs = trabs.filter(t => t.sucursal_id === sucursalId);
+
+  // Filtrado por frecuencia de pago:
+  //  · opts.soloTrabajadorIds → regeneración: solo los que ya tienen recibo
+  //    en el período (no agrega ni quita trabajadores).
+  //  · opts.tipoPeriodo (sin incluirTodos) → generación inicial: solo los
+  //    trabajadores cuya frecuencia de pago coincide con el tipo del período
+  //    (un período quincenal no debe generar recibos de 15 días a un semanal
+  //    o mensual — eso mezclaba frecuencias y retenciones de ISR).
+  if (opts.soloTrabajadorIds) {
+    const set = new Set(opts.soloTrabajadorIds);
+    trabs = trabs.filter(t => set.has(t.id));
+  } else if (opts.tipoPeriodo && !opts.incluirTodos) {
+    trabs = trabs.filter(t => (t.periodo_salario || 'mensual') === opts.tipoPeriodo);
+  }
+
+  const { ctxRecibo, prevAplicadoMap } =
+    await _precargarDatosPeriodo(trabs, periodoId, fechaIni, fechaFin);
+  // Se insertan en descuentos_aplicados tras el upsert de recibos.
+  const aplicacionesDescuento = [];
+
+  const recibos = [];
+  const omitidosPorVigencia = [];
+
+  for (const t of trabs) {
+    const calculado = _calcularReciboTrabajador(t, ctxRecibo);
+    if (!calculado) { omitidosPorVigencia.push(t.nombre); continue; }
+    recibos.push(calculado.recibo);
+    aplicacionesDescuento.push(...calculado.aplicaciones);
+  }
+
+  if (omitidosPorVigencia.length) {
+    console.info(`Sin recibo por no traslapar con el período (alta posterior o baja anterior): ${omitidosPorVigencia.join(', ')}`);
+  }
+
+  await _upsertRecibosTolerante(recibos);
+
+  await _reconciliarDescuentos(aplicacionesDescuento, prevAplicadoMap, periodoId);
 
   // Actualizar totales en el período
   const totalNeto = recibos.reduce((s,r) => s + r.neto_pagar, 0);

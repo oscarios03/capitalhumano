@@ -256,3 +256,62 @@ describe('Coherencia del recibo', () => {
     assert.strictEqual(recibo().recibo.estado, 'borrador');
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+describe('Descuentos y préstamos (Art. 110 LFT)', () => {
+
+  const credito = extra => ({
+    id: 'desc-1', tipo: 'infonavit', modalidad: 'cuota_fija', valor: 500,
+    saldo_restante: 20000, prioridad: 2, descripcion: 'Crédito INFONAVIT',
+    numero_credito: '1234567890', ...extra,
+  });
+
+  test('el crédito INFONAVIT se descuenta y reporta el saldo que queda', () => {
+    const r = recibo({ descuentos: [credito()] });
+    assert.strictEqual(r.recibo.infonavit_descuento, 500);
+    assert.strictEqual(r.aplicaciones.length, 1, 'debe registrarse para abonar al crédito');
+    assert.strictEqual(r.aplicaciones[0].monto_aplicado, 500);
+    assert.strictEqual(r.aplicaciones[0].saldo_despues, 19500);
+  });
+
+  test('el préstamo de empresa se recorta al 30% del excedente sobre el mínimo', () => {
+    // Art. 110 fr. I LFT. Con salario de $7,500 la quincena y un mínimo de
+    // $315.04 × 15 = $4,725.60, el tope es (7500 − 4725.60) × 30% = $832.32.
+    const r = recibo({ descuentos: [credito({ id: 'desc-2', tipo: 'prestamo_empresa', valor: 5000, prioridad: 9 })] });
+    const tope = parseFloat(((SALARIO_DIARIO * 15 - 315.04 * 15) * 0.30).toFixed(2));
+    assert.strictEqual(r.recibo.prestamo_empresa, tope);
+    assert.ok(r.recibo.prestamo_empresa < 5000, 'no puede descontarse la cuota completa');
+  });
+
+  test('sin la migración 17 sigue funcionando el mecanismo plano anterior', () => {
+    // Respaldo para configuraciones que nunca se migraron: si se perdiera,
+    // esos trabajadores dejarían de tener descuento sin que nadie lo note.
+    const r = recibo({}, { infonavit_activo: true, infonavit_tipo: 'cuota_fija', infonavit_valor: 300 });
+    assert.strictEqual(r.recibo.infonavit_descuento, 300);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+describe('Previsión social', () => {
+
+  test('los vales de despensa están exentos hasta el 40% de la UMA diaria', () => {
+    // Art. 93 LISR. Con UMA de $117.31 y 15 días: 117.31 × 0.40 × 15 = $703.86.
+    const r = recibo({}, { vales_despensa: 1000 });
+    assert.strictEqual(r.recibo.prestaciones_exento, 703.86);
+    assert.strictEqual(r.recibo.prestaciones_gravado, parseFloat((1000 - 703.86).toFixed(2)));
+    // join y no deepStrictEqual: el arreglo viene del contexto `vm` y su
+    // prototipo es de otro realm (ver la nota del caso 1.4).
+    assert.strictEqual(r.recibo.prestaciones_detalle.map(d => d.tipo).join(','), 'vales_despensa');
+  });
+
+  test('la parte exenta sale de la base gravable, no sólo del recibo', () => {
+    // Vivía después del cálculo del ISR: se guardaba el desglose pero se
+    // retenía sobre el bruto completo.
+    const sinVales = recibo().recibo;
+    const conVales = recibo({}, { vales_despensa: 1000 }).recibo;
+    const subeBruto   = conVales.total_percepciones - sinVales.total_percepciones;
+    const subeGravado = conVales.percepciones_gravadas - sinVales.percepciones_gravadas;
+    assert.strictEqual(subeBruto, 1000);
+    assert.ok(subeGravado < subeBruto, 'la base gravable no puede subir los $1,000 completos');
+  });
+});
