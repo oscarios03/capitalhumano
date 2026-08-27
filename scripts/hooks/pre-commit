@@ -1,0 +1,59 @@
+#!/usr/bin/env sh
+# ─────────────────────────────────────────────────────────────────────────────
+# Capital Humano MX — pre-commit: la complejidad no puede EMPEORAR
+#
+# Corre scripts/complejidad.js contra la línea base. No exige que el código
+# esté por debajo del umbral (hoy hay 39 funciones que no lo están): sólo
+# impide que una función existente suba de complejidad o que nazca una nueva
+# por encima del límite. La deuda vieja se paga sin prisa, la nueva no entra.
+#
+# INSTALACIÓN (una vez por clon del repo):
+#     git config core.hooksPath scripts/hooks
+#
+# Si el hook estorba en un commit concreto:
+#     git commit --no-verify
+#
+# Si el aumento de complejidad es DELIBERADO y está justificado, se acepta
+# moviendo la línea base y commiteándola junto al cambio:
+#     node scripts/complejidad.js --guardar-base
+#
+# OJO — mide el árbol de trabajo, no el índice. Si tienes cambios sin stagear
+# en un archivo .js, el hook los está viendo. Hacerlo exacto exigiría un stash
+# temporal, y un stash automático dentro de un hook es una forma excelente de
+# perder trabajo: se prefiere el falso positivo ocasional.
+# ─────────────────────────────────────────────────────────────────────────────
+set -u
+
+# Sin Node no se bloquea el commit: el hook es una red de seguridad, no un
+# requisito para poder trabajar en el repo.
+if ! command -v node > /dev/null 2>&1; then
+  echo "pre-commit: no hay node en el PATH, se omite el chequeo de complejidad."
+  exit 0
+fi
+
+# Sin línea base no hay con qué comparar (clon recién hecho, por ejemplo).
+if [ ! -f scripts/complejidad.base.json ]; then
+  echo "pre-commit: no hay linea base de complejidad, se omite."
+  echo "            Crearla con: node scripts/complejidad.js --guardar-base"
+  exit 0
+fi
+
+if node scripts/complejidad.js --base --fallar --top 0 > /dev/null 2>&1; then
+  exit 0
+fi
+
+# Falló: ahora sí se imprime el detalle, que es lo único que interesa ver.
+echo ""
+echo "──────────────────────────────────────────────────────────────────────"
+echo " COMMIT DETENIDO — la complejidad ciclomatica empeoro"
+echo "──────────────────────────────────────────────────────────────────────"
+node scripts/complejidad.js --base --top 0 | sed -n '/LINEA BASE\|LÍNEA BASE\|REGRESION\|REGRESIÓN\|NUEVA/,$p'
+echo ""
+echo " Opciones:"
+echo "   · Partir la funcion en piezas mas chicas (lo que deberia pasar)."
+echo "   · Si el aumento es deliberado y esta justificado:"
+echo "       node scripts/complejidad.js --guardar-base"
+echo "       git add scripts/complejidad.base.json"
+echo "   · Saltarse el chequeo esta vez:  git commit --no-verify"
+echo ""
+exit 1

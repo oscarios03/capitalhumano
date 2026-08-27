@@ -144,6 +144,324 @@ function _renderModalKit() {
 
 // ─── Generación del ZIP ──────────────────────────────────────────────────────
 
+/**
+ * Las secciones del kit, en el orden en que se empaquetan.
+ *
+ * Antes esto eran doce bloques con exactamente la misma forma copiada
+ * (`if (casilla) { paso(); try { … } catch(e) { errores.push(etiqueta + e) } }`),
+ * lo que dejaba a _generarKitDefensa en 348 líneas y 19 `catch`. La forma
+ * repetida vive ahora una sola vez, en el bucle de _generarKitDefensa, y aquí
+ * queda únicamente lo que cada sección tiene de propio.
+ *
+ * `clave`    id de la casilla del modal, sin el prefijo `kit-`.
+ * `paso`     texto de progreso mientras corre.
+ * `etiqueta` prefijo del mensaje de error si la sección entera falla; se
+ *            conserva el texto exacto de antes porque sale impreso en el
+ *            índice del ZIP, que es lo que el abogado acaba leyendo.
+ * `recolectar(k)` mete lo suyo al ZIP. Recibe el contexto compartido y puede
+ *            atrapar errores POR PIEZA: que un recibo salga mal no debe tirar
+ *            los otros veinte. Si deja escapar la excepción, el bucle la
+ *            registra y sigue con la siguiente sección.
+ */
+const _KIT_SECCIONES = [
+
+  // 1. Contrato
+  {
+    clave: 'contrato', etiqueta: 'Contrato', paso: 'Generando el contrato…',
+    async recolectar(k) {
+      // El mismo generador que usa el tab Contratos. Antes se empaquetaba
+      // aquí una versión legada más pobre, de modo que el expediente de
+      // defensa archivaba un contrato distinto del que se le entregó al
+      // trabajador — la peor de las contradicciones posibles en un juicio.
+      const blobContrato = await generateContrato(k.t.id, k.t.tipo_contrato, { asBlob: true });
+      k.zip.file('01-contrato/contrato-de-trabajo.pdf', blobContrato);
+      k.indice.push(['Contrato de trabajo', '01-contrato/', '1 archivo']);
+      k.hallado.contrato = 1;
+    },
+  },
+
+  // 2. Recibos de nómina (prueba de pago)
+  {
+    clave: 'recibos', etiqueta: 'Recibos', paso: 'Juntando los recibos de nómina…',
+    async recolectar(k) {
+      const { data: recibos } = await k.sb.from('recibos_nomina')
+        .select('id, folio, periodos_nomina(nombre, fecha_inicio, fecha_fin)')
+        .eq('trabajador_id', k.trabajadorId)
+        .order('created_at');
+      const enRango = (recibos || []).filter(r => k.enRango(r.periodos_nomina?.fecha_fin));
+      let n = 0;
+      for (const r of enRango) {
+        k.paso(`Recibos de nómina… (${++n} de ${enRango.length})`);
+        try {
+          const blob = await generarReciboNominaBlob(r.id);
+          if (blob) {
+            const nom = (r.periodos_nomina?.nombre || r.folio || r.id).replace(/[^\w\s-]/g,'').replace(/\s+/g,'-').toLowerCase();
+            k.zip.file(`02-recibos-de-nomina/${nom}.pdf`, blob);
+          }
+        } catch(e) { k.errores.push(`Recibo ${r.folio || r.id}: ${e.message}`); }
+      }
+      if (enRango.length) {
+        k.indice.push(['Recibos de nómina', '02-recibos-de-nomina/', `${enRango.length} archivo(s)`]);
+        k.hallado.recibos = enRango.length;
+      }
+    },
+  },
+
+  // 3. Asistencia (Excel)
+  {
+    clave: 'asistencia', etiqueta: 'Asistencia', paso: 'Exportando el historial de asistencia…',
+    async recolectar(k) {
+      const { data: asist } = await k.sb.from('asistencia')
+        .select('fecha, tipo, justificada, observaciones, hora_entrada, hora_salida, minutos_retardo, horas_extra, origen')
+        .eq('trabajador_id', k.trabajadorId)
+        .order('fecha', { ascending: false });
+      if (!asist?.length) return;
+      const puesto = _kitExcel(k.zip, '03-asistencia/historial-de-asistencia.xlsx', 'Asistencia', asist.map(a => ({
+        'Fecha': a.fecha, 'Tipo': a.tipo, 'Justificada': a.justificada ? 'Sí' : 'No',
+        'Hora entrada': a.hora_entrada || '', 'Hora salida': a.hora_salida || '',
+        'Minutos de retardo': a.minutos_retardo ?? '', 'Horas extra': a.horas_extra ?? '',
+        'Origen del registro': a.origen || 'manual', 'Observaciones': a.observaciones || '',
+      })));
+      if (!puesto) return;
+      k.indice.push(['Historial de asistencia', '03-asistencia/', `${asist.length} registro(s)`]);
+      k.hallado.asistencia = asist.length;
+    },
+  },
+
+  // 4. Actas administrativas
+  {
+    clave: 'actas', etiqueta: 'Actas', paso: 'Generando las actas…',
+    async recolectar(k) {
+      const { data: actas } = await k.sb.from('actas').select('*')
+        .eq('trabajador_id', k.trabajadorId).order('creado_en');
+      for (const a of (actas || [])) {
+        try {
+          const f = (a.creado_en || '').split('T')[0];
+          k.zip.file(`04-actas/${f}-${a.tipo || 'acta'}.pdf`, generateActaPDF(a, k.empresa, k.t, k.sucursal, { asBlob: true }));
+        } catch(e) { k.errores.push(`Acta ${a.id}: ${e.message}`); }
+      }
+      if (actas?.length) {
+        k.indice.push(['Actas administrativas', '04-actas/', `${actas.length} archivo(s)`]);
+        k.hallado.actas = actas.length;
+      }
+
+      // Notificaciones de sanción (migración 55). Van junto a las actas
+      // porque son su consecuencia: el acta prueba la falta, la
+      // notificación prueba que la sanción se impuso y se comunicó. Sin
+      // ella, la progresividad disciplinaria no se puede acreditar.
+      const { data: medidas } = await k.sb.from('medidas_disciplinarias')
+        .select('*, actas(id, fecha, tipo_falta, tipo_falta_label, causal)')
+        .eq('trabajador_id', k.trabajadorId).order('creado_en');
+      let nSanciones = 0;
+      for (const m of (medidas || [])) {
+        try {
+          const f = (m.notificada_en || m.creado_en || '').split('T')[0];
+          k.zip.file(`04-actas/sanciones/${f}-${m.tipo}.pdf`,
+            generateNotificacionSancion(k.empresa, k.t, m, k.sucursal, { asBlob: true }));
+          nSanciones++;
+        } catch(e) { k.errores.push(`Sanción ${m.id}: ${e.message}`); }
+      }
+      if (nSanciones) k.indice.push(['Notificaciones de sanción', '04-actas/sanciones/', `${nSanciones} archivo(s)`]);
+    },
+  },
+
+  // 5. Cartas responsivas de resguardo
+  {
+    clave: 'resguardos', etiqueta: 'Resguardos', paso: 'Generando las cartas responsivas…',
+    async recolectar(k) {
+      const { data: res } = await k.sb.from('resguardos').select('*')
+        .eq('trabajador_id', k.trabajadorId).order('fecha_entrega');
+      if (!res?.length || typeof generarCartaResponsivaPDF !== 'function') return;
+      k.zip.file('05-resguardos/carta-responsiva.pdf', generarCartaResponsivaPDF(k.empresa, k.t, res, { asBlob: true }));
+      k.indice.push(['Cartas responsivas de equipo', '05-resguardos/', `${res.length} artículo(s)`]);
+      k.hallado.resguardos = res.length;
+    },
+  },
+
+  // 6. Documentos del expediente digital (Storage)
+  {
+    clave: 'docs', etiqueta: 'Expediente', paso: 'Descargando los documentos del expediente…',
+    async recolectar(k) {
+      const { data: docs } = await k.sb.from('documentos_trabajador').select('*')
+        .eq('trabajador_id', k.trabajadorId).order('subido_en', { ascending:false });
+      let n = 0, bajados = 0;
+      for (const d of (docs || [])) {
+        k.paso(`Documentos del expediente… (${++n} de ${docs.length})`);
+        try {
+          const { data: blob, error } = await window.supabase.storage
+            .from('expedientes').download(d.storage_path);
+          if (error || !blob) { k.errores.push(`${d.nombre_archivo}: no se pudo descargar`); continue; }
+          k.zip.file(`06-expediente/${d.tipo_documento}/${d.nombre_archivo}`, blob);
+          bajados++;
+        } catch(e) { k.errores.push(`${d.nombre_archivo}: ${e.message}`); }
+      }
+      if (bajados) {
+        k.indice.push(['Documentos del expediente', '06-expediente/', `${bajados} archivo(s)`]);
+        k.hallado.docs = bajados;
+      }
+    },
+  },
+
+  // 2b. Listas de raya (Art. 804 fr. II). El artículo distingue "listas de
+  // raya o nómina de personal" de los "recibos de pagos de salarios": son
+  // dos supuestos, y exhibir sólo los recibos individuales deja al patrón
+  // discutiendo si cumplió o no. El consolidado por período los cubre.
+  {
+    clave: 'raya', etiqueta: 'Listas de raya', paso: 'Consolidando las listas de raya…',
+    async recolectar(k) {
+      const { data: filas } = await k.sb.from('recibos_nomina')
+        .select('folio, dias_laborados, total_percepciones, total_deducciones, neto_pagar, fecha_pago, estado, periodos_nomina(nombre, fecha_inicio, fecha_fin, tipo)')
+        .eq('trabajador_id', k.trabajadorId)
+        .order('created_at');
+      const enRango = (filas || []).filter(r => k.enRango(r.periodos_nomina?.fecha_fin));
+      if (!enRango.length) return;
+      _kitExcel(k.zip, '02b-listas-de-raya/lista-de-raya.xlsx', 'Lista de raya', enRango.map(r => ({
+        'Período':        r.periodos_nomina?.nombre || '',
+        'Tipo':           r.periodos_nomina?.tipo || '',
+        'Del':            r.periodos_nomina?.fecha_inicio || '',
+        'Al':             r.periodos_nomina?.fecha_fin || '',
+        'Folio':          r.folio || '',
+        'Días laborados': r.dias_laborados ?? '',
+        'Percepciones':   r.total_percepciones ?? '',
+        'Deducciones':    r.total_deducciones ?? '',
+        'Neto pagado':    r.neto_pagar ?? '',
+        'Fecha de pago':  r.fecha_pago || '',
+        'Estado':         r.estado || '',
+      })));
+      k.indice.push(['Listas de raya (Art. 804 fr. II)', '02b-listas-de-raya/', `${enRango.length} período(s)`]);
+      k.hallado.raya = enRango.length;
+    },
+  },
+
+  // 7. PTU (Art. 804 fr. IV)
+  {
+    clave: 'ptu', etiqueta: 'PTU', paso: 'Reuniendo el reparto de utilidades…',
+    async recolectar(k) {
+      const { data: filas } = await k.sb.from('ptu_detalle')
+        .select('dias_trabajados, salario_promedio, parte_dias, parte_salario, total_ptu, ptu_ejercicios(ejercicio, utilidad_repartible, estado)')
+        .eq('trabajador_id', k.trabajadorId);
+      if (!filas?.length) return;
+      _kitExcel(k.zip, '07-ptu/reparto-de-utilidades.xlsx', 'PTU', filas.map(r => ({
+        'Ejercicio':            r.ptu_ejercicios?.ejercicio ?? '',
+        'Utilidad repartible':  r.ptu_ejercicios?.utilidad_repartible ?? '',
+        'Estado del ejercicio': r.ptu_ejercicios?.estado || '',
+        'Días trabajados':      r.dias_trabajados ?? '',
+        'Salario promedio':     r.salario_promedio ?? '',
+        'Parte por días':       r.parte_dias ?? '',
+        'Parte por salario':    r.parte_salario ?? '',
+        'PTU total':            r.total_ptu ?? '',
+      })));
+      k.indice.push(['Reparto de utilidades (Art. 804 fr. IV)', '07-ptu/', `${filas.length} ejercicio(s)`]);
+      k.hallado.ptu = filas.length;
+    },
+  },
+
+  // 8. Prestaciones anuales (Art. 804 fr. IV)
+  {
+    clave: 'prestaciones', etiqueta: 'Prestaciones anuales', paso: 'Reuniendo vacaciones, prima y aguinaldo…',
+    async recolectar(k) {
+      const [{ data: vac }, { data: rec }] = await Promise.all([
+        // OJO: la columna es `dias`, sin acento (migración 08). Pedirla como
+        // `días` hacía que PostgREST rechazara el SELECT completo y, como el
+        // error se descartaba, la hoja de vacaciones desaparecía del kit sin
+        // avisar. Justo la prueba del Art. 804 fr. IV que el ZIP existe para dar.
+        k.sb.from('vacaciones')
+          .select('tipo, fecha_inicio, fecha_fin, dias, estado, prima_vacacional, notas')
+          .eq('trabajador_id', k.trabajadorId).order('fecha_inicio'),
+        k.sb.from('recibos_nomina')
+          .select('folio, fecha_pago, aguinaldo_prop, prima_vacacional, periodos_nomina(nombre, fecha_fin)')
+          .eq('trabajador_id', k.trabajadorId).order('created_at'),
+      ]);
+      const pagos = (rec || []).filter(r => (r.aguinaldo_prop || 0) > 0 || (r.prima_vacacional || 0) > 0);
+      let n = 0;
+      if (vac?.length) {
+        _kitExcel(k.zip, '08-prestaciones-anuales/vacaciones.xlsx', 'Vacaciones', vac.map(v => ({
+          'Tipo': v.tipo || '', 'Del': v.fecha_inicio || '', 'Al': v.fecha_fin || '',
+          'Días': v.dias ?? '', 'Estado': v.estado || '',
+          'Prima vacacional': v.prima_vacacional ?? '', 'Notas': v.notas || '',
+        })));
+        n += vac.length;
+      }
+      if (pagos.length) {
+        _kitExcel(k.zip, '08-prestaciones-anuales/aguinaldo-y-prima.xlsx', 'Aguinaldo y prima', pagos.map(r => ({
+          'Período': r.periodos_nomina?.nombre || '', 'Fecha de pago': r.fecha_pago || r.periodos_nomina?.fecha_fin || '',
+          'Folio': r.folio || '', 'Aguinaldo': r.aguinaldo_prop ?? '', 'Prima vacacional': r.prima_vacacional ?? '',
+        })));
+        n += pagos.length;
+      }
+      if (!n) return;
+      k.indice.push(['Vacaciones, prima y aguinaldo (Art. 804 fr. IV)', '08-prestaciones-anuales/', `${n} registro(s)`]);
+      k.hallado.prestaciones = n;
+    },
+  },
+
+  // 9. Movimientos IMSS (Art. 804 fr. IV: "pagos, aportaciones y cuotas de
+  //    seguridad social")
+  {
+    clave: 'imss', etiqueta: 'IMSS', paso: 'Reuniendo los movimientos del IMSS…',
+    async recolectar(k) {
+      const { data: mov } = await k.sb.from('movimientos_imss')
+        .select('tipo, fecha_movimiento, sbc_anterior, sbc_nuevo, causa_baja, estatus, exportado_at')
+        .eq('trabajador_id', k.trabajadorId).order('fecha_movimiento');
+      if (!mov?.length) return;
+      _kitExcel(k.zip, '09-imss/movimientos-afiliatorios.xlsx', 'IMSS', mov.map(m => ({
+        'Tipo': m.tipo || '', 'Fecha del movimiento': m.fecha_movimiento || '',
+        'SBC anterior': m.sbc_anterior ?? '', 'SBC nuevo': m.sbc_nuevo ?? '',
+        'Causa de baja': m.causa_baja || '', 'Estatus': m.estatus || '',
+        'Exportado': m.exportado_at || '',
+      })));
+      k.indice.push(['Movimientos ante el IMSS (Art. 804 fr. IV)', '09-imss/', `${mov.length} movimiento(s)`]);
+      k.hallado.imss = mov.length;
+    },
+  },
+
+  // 10. Capacitación (Art. 153-V LFT, exigible por la fr. V del 804)
+  {
+    clave: 'capacitacion', etiqueta: 'Capacitación', paso: 'Reuniendo las constancias de capacitación…',
+    async recolectar(k) {
+      const { data: cursos } = await k.sb.from('capacitaciones').select('*')
+        .eq('trabajador_id', k.trabajadorId).order('fecha_inicio');
+      if (!cursos?.length) return;
+      _kitExcel(k.zip, '10-capacitación/cursos.xlsx', 'Capacitación', cursos.map(c => ({
+        'Curso': c.nombre_curso || '', 'Tipo': c.tipo || '', 'Área temática': c.area_tematica || '',
+        'Horas': c.horas ?? '', 'Inicio': c.fecha_inicio || '', 'Fin': c.fecha_fin || '',
+        'Instructor': c.instructor_nombre || '', 'Registro STPS': c.instructor_registro_stps || '',
+        'Aprobado': c.aprobado ? 'Sí' : 'No',
+      })));
+      for (const c of cursos.filter(x => x.aprobado)) {
+        try {
+          const nom = (c.nombre_curso || c.id).replace(/[^\w\s-]/g,'').replace(/\s+/g,'-').toLowerCase().slice(0, 60);
+          k.zip.file(`10-capacitación/constancia-${nom}.pdf`,
+            generateConstanciaDC3(k.empresa, k.t, c, k.sucursal, { asBlob: true }));
+        } catch(e) { k.errores.push(`Constancia "${c.nombre_curso}": ${e.message}`); }
+      }
+      k.indice.push(['Constancias de capacitación (Art. 153-V LFT)', '10-capacitación/', `${cursos.length} curso(s)`]);
+      k.hallado.capacitacion = cursos.length;
+    },
+  },
+
+  // 11. Políticas y acuses de entrega
+  {
+    clave: 'acuses', etiqueta: 'Acuses', paso: 'Reuniendo los acuses de políticas…',
+    async recolectar(k) {
+      // `version` va sin acento (migración 44). Mismo caso que `dias` en
+      // vacaciones: el SELECT entero fallaba y los acuses no llegaban al ZIP.
+      const { data: ac } = await k.sb.from('acuses_documentos')
+        .select('documento, version, fecha_entrega, medio, observaciones')
+        .eq('trabajador_id', k.trabajadorId).order('fecha_entrega');
+      if (!ac?.length) return;
+      _kitExcel(k.zip, '11-politicas-y-acuses/acuses.xlsx', 'Acuses', ac.map(a => ({
+        'Documento': _KIT_ETIQUETA_DOC[a.documento] || a.documento,
+        'Versión': a.version || '', 'Fecha de entrega': a.fecha_entrega || '',
+        'Medio': a.medio || '', 'Observaciones': a.observaciones || '',
+      })));
+      k.indice.push(['Políticas y acuses de entrega', '11-politicas-y-acuses/', `${ac.length} acuse(s)`]);
+      k.hallado.acuses = ac.length;
+      k.hallado.acusesPorDoc = ac.map(a => a.documento);
+    },
+  },
+];
+
 async function _generarKitDefensa() {
   const sel = id => document.getElementById('kit-' + id)?.checked;
   const btn = document.getElementById('kit-btn');
@@ -168,301 +486,23 @@ async function _generarKitDefensa() {
     const desde = document.getElementById('kit-desde')?.value;
     const hasta = document.getElementById('kit-hasta')?.value;
 
-    // 1. Contrato
-    if (sel('contrato')) {
-      paso('Generando el contrato…');
+    // Contexto compartido por todas las secciones.
+    const k = {
+      zip, t, sb, empresa, sucursal, desde, hasta, indice, errores, hallado, paso,
+      trabajadorId: _KIT.trabajadorId,
+      // El filtro de fechas lo usan recibos y listas de raya con la misma
+      // regla: sin fecha de fin del período, el renglón se conserva (no se
+      // puede probar que quede fuera del rango, y omitir prueba propia es
+      // peor que incluirla de más).
+      enRango: f => !f || ((!desde || f >= desde) && (!hasta || f <= hasta)),
+    };
+
+    for (const seccion of _KIT_SECCIONES) {
+      if (!sel(seccion.clave)) continue;
+      paso(seccion.paso);
       try {
-        // El mismo generador que usa el tab Contratos. Antes se empaquetaba
-        // aquí una versión legada más pobre, de modo que el expediente de
-        // defensa archivaba un contrato distinto del que se le entregó al
-        // trabajador — la peor de las contradicciones posibles en un juicio.
-        const blobContrato = await generateContrato(t.id, t.tipo_contrato, { asBlob: true });
-        zip.file('01-contrato/contrato-de-trabajo.pdf', blobContrato);
-        indice.push(['Contrato de trabajo', '01-contrato/', '1 archivo']); hallado.contrato = 1;
-      } catch(e) { errores.push('Contrato: ' + e.message); }
-    }
-
-    // 2. Recibos de nómina (prueba de pago)
-    if (sel('recibos')) {
-      paso('Juntando los recibos de nómina…');
-      try {
-        const { data: recibos } = await sb.from('recibos_nomina')
-          .select('id, folio, periodos_nomina(nombre, fecha_inicio, fecha_fin)')
-          .eq('trabajador_id', _KIT.trabajadorId)
-          .order('created_at');
-        const enRango = (recibos || []).filter(r => {
-          const f = r.periodos_nomina?.fecha_fin;
-          return !f || ((!desde || f >= desde) && (!hasta || f <= hasta));
-        });
-        let n = 0;
-        for (const r of enRango) {
-          paso(`Recibos de nómina… (${++n} de ${enRango.length})`);
-          try {
-            const blob = await generarReciboNominaBlob(r.id);
-            if (blob) {
-              const nom = (r.periodos_nomina?.nombre || r.folio || r.id).replace(/[^\w\s-]/g,'').replace(/\s+/g,'-').toLowerCase();
-              zip.file(`02-recibos-de-nomina/${nom}.pdf`, blob);
-            }
-          } catch(e) { errores.push(`Recibo ${r.folio || r.id}: ${e.message}`); }
-        }
-        if (enRango.length) { indice.push(['Recibos de nómina', '02-recibos-de-nomina/', `${enRango.length} archivo(s)`]); hallado.recibos = enRango.length; }
-      } catch(e) { errores.push('Recibos: ' + e.message); }
-    }
-
-    // 3. Asistencia (Excel)
-    if (sel('asistencia')) {
-      paso('Exportando el historial de asistencia…');
-      try {
-        const { data: asist } = await sb.from('asistencia')
-          .select('fecha, tipo, justificada, observaciones, hora_entrada, hora_salida, minutos_retardo, horas_extra, origen')
-          .eq('trabajador_id', _KIT.trabajadorId)
-          .order('fecha', { ascending: false });
-        if (asist?.length && window.XLSX) {
-          const ws = XLSX.utils.json_to_sheet(asist.map(a => ({
-            'Fecha': a.fecha, 'Tipo': a.tipo, 'Justificada': a.justificada ? 'Sí' : 'No',
-            'Hora entrada': a.hora_entrada || '', 'Hora salida': a.hora_salida || '',
-            'Minutos de retardo': a.minutos_retardo ?? '', 'Horas extra': a.horas_extra ?? '',
-            'Origen del registro': a.origen || 'manual', 'Observaciones': a.observaciones || '',
-          })));
-          const wb = XLSX.utils.book_new();
-          XLSX.utils.book_append_sheet(wb, ws, 'Asistencia');
-          const buf = XLSX.write(wb, { bookType:'xlsx', type:'array' });
-          zip.file('03-asistencia/historial-de-asistencia.xlsx', buf);
-          indice.push(['Historial de asistencia', '03-asistencia/', `${asist.length} registro(s)`]); hallado.asistencia = asist.length;
-        }
-      } catch(e) { errores.push('Asistencia: ' + e.message); }
-    }
-
-    // 4. Actas administrativas
-    if (sel('actas')) {
-      paso('Generando las actas…');
-      try {
-        const { data: actas } = await sb.from('actas').select('*')
-          .eq('trabajador_id', _KIT.trabajadorId).order('creado_en');
-        for (const a of (actas || [])) {
-          try {
-            const f = (a.creado_en || '').split('T')[0];
-            zip.file(`04-actas/${f}-${a.tipo || 'acta'}.pdf`, generateActaPDF(a, empresa, t, sucursal, { asBlob: true }));
-          } catch(e) { errores.push(`Acta ${a.id}: ${e.message}`); }
-        }
-        if (actas?.length) { indice.push(['Actas administrativas', '04-actas/', `${actas.length} archivo(s)`]); hallado.actas = actas.length; }
-
-        // Notificaciones de sanción (migración 55). Van junto a las actas
-        // porque son su consecuencia: el acta prueba la falta, la
-        // notificación prueba que la sanción se impuso y se comunicó. Sin
-        // ella, la progresividad disciplinaria no se puede acreditar.
-        const { data: medidas } = await sb.from('medidas_disciplinarias')
-          .select('*, actas(id, fecha, tipo_falta, tipo_falta_label, causal)')
-          .eq('trabajador_id', _KIT.trabajadorId).order('creado_en');
-        let nSanciones = 0;
-        for (const m of (medidas || [])) {
-          try {
-            const f = (m.notificada_en || m.creado_en || '').split('T')[0];
-            zip.file(`04-actas/sanciones/${f}-${m.tipo}.pdf`,
-              generateNotificacionSancion(empresa, t, m, sucursal, { asBlob: true }));
-            nSanciones++;
-          } catch(e) { errores.push(`Sanción ${m.id}: ${e.message}`); }
-        }
-        if (nSanciones) indice.push(['Notificaciones de sanción', '04-actas/sanciones/', `${nSanciones} archivo(s)`]);
-      } catch(e) { errores.push('Actas: ' + e.message); }
-    }
-
-    // 5. Cartas responsivas de resguardo
-    if (sel('resguardos')) {
-      paso('Generando las cartas responsivas…');
-      try {
-        const { data: res } = await sb.from('resguardos').select('*')
-          .eq('trabajador_id', _KIT.trabajadorId).order('fecha_entrega');
-        if (res?.length && typeof generarCartaResponsivaPDF === 'function') {
-          zip.file('05-resguardos/carta-responsiva.pdf', generarCartaResponsivaPDF(empresa, t, res, { asBlob: true }));
-          indice.push(['Cartas responsivas de equipo', '05-resguardos/', `${res.length} artículo(s)`]); hallado.resguardos = res.length;
-        }
-      } catch(e) { errores.push('Resguardos: ' + e.message); }
-    }
-
-    // 6. Documentos del expediente digital (Storage)
-    if (sel('docs')) {
-      paso('Descargando los documentos del expediente…');
-      try {
-        const { data: docs } = await sb.from('documentos_trabajador').select('*')
-          .eq('trabajador_id', _KIT.trabajadorId).order('subido_en', { ascending:false });
-        let n = 0, bajados = 0;
-        for (const d of (docs || [])) {
-          paso(`Documentos del expediente… (${++n} de ${docs.length})`);
-          try {
-            const { data: blob, error } = await window.supabase.storage
-              .from('expedientes').download(d.storage_path);
-            if (error || !blob) { errores.push(`${d.nombre_archivo}: no se pudo descargar`); continue; }
-            zip.file(`06-expediente/${d.tipo_documento}/${d.nombre_archivo}`, blob);
-            bajados++;
-          } catch(e) { errores.push(`${d.nombre_archivo}: ${e.message}`); }
-        }
-        if (bajados) { indice.push(['Documentos del expediente', '06-expediente/', `${bajados} archivo(s)`]); hallado.docs = bajados; }
-      } catch(e) { errores.push('Expediente: ' + e.message); }
-    }
-
-    // ── Carpetas del Art. 804 que faltaban ──────────────────────────────────
-
-    // 2b. Listas de raya (Art. 804 fr. II). El artículo distingue "listas de
-    // raya o nómina de personal" de los "recibos de pagos de salarios": son
-    // dos supuestos, y exhibir sólo los recibos individuales deja al patrón
-    // discutiendo si cumplió o no. El consolidado por período los cubre.
-    if (sel('raya')) {
-      paso('Consolidando las listas de raya…');
-      try {
-        const { data: filas } = await sb.from('recibos_nomina')
-          .select('folio, dias_laborados, total_percepciones, total_deducciones, neto_pagar, fecha_pago, estado, periodos_nomina(nombre, fecha_inicio, fecha_fin, tipo)')
-          .eq('trabajador_id', _KIT.trabajadorId)
-          .order('created_at');
-        const enRango = (filas || []).filter(r => {
-          const f = r.periodos_nomina?.fecha_fin;
-          return !f || ((!desde || f >= desde) && (!hasta || f <= hasta));
-        });
-        if (enRango.length) {
-          _kitExcel(zip, '02b-listas-de-raya/lista-de-raya.xlsx', 'Lista de raya', enRango.map(r => ({
-            'Período':        r.periodos_nomina?.nombre || '',
-            'Tipo':           r.periodos_nomina?.tipo || '',
-            'Del':            r.periodos_nomina?.fecha_inicio || '',
-            'Al':             r.periodos_nomina?.fecha_fin || '',
-            'Folio':          r.folio || '',
-            'Días laborados': r.dias_laborados ?? '',
-            'Percepciones':   r.total_percepciones ?? '',
-            'Deducciones':    r.total_deducciones ?? '',
-            'Neto pagado':    r.neto_pagar ?? '',
-            'Fecha de pago':  r.fecha_pago || '',
-            'Estado':         r.estado || '',
-          })));
-          indice.push(['Listas de raya (Art. 804 fr. II)', '02b-listas-de-raya/', `${enRango.length} período(s)`]);
-          hallado.raya = enRango.length;
-        }
-      } catch(e) { errores.push('Listas de raya: ' + e.message); }
-    }
-
-    // 7. PTU (Art. 804 fr. IV)
-    if (sel('ptu')) {
-      paso('Reuniendo el reparto de utilidades…');
-      try {
-        const { data: filas } = await sb.from('ptu_detalle')
-          .select('dias_trabajados, salario_promedio, parte_dias, parte_salario, total_ptu, ptu_ejercicios(ejercicio, utilidad_repartible, estado)')
-          .eq('trabajador_id', _KIT.trabajadorId);
-        if (filas?.length) {
-          _kitExcel(zip, '07-ptu/reparto-de-utilidades.xlsx', 'PTU', filas.map(r => ({
-            'Ejercicio':            r.ptu_ejercicios?.ejercicio ?? '',
-            'Utilidad repartible':  r.ptu_ejercicios?.utilidad_repartible ?? '',
-            'Estado del ejercicio': r.ptu_ejercicios?.estado || '',
-            'Días trabajados':      r.dias_trabajados ?? '',
-            'Salario promedio':     r.salario_promedio ?? '',
-            'Parte por días':       r.parte_dias ?? '',
-            'Parte por salario':    r.parte_salario ?? '',
-            'PTU total':            r.total_ptu ?? '',
-          })));
-          indice.push(['Reparto de utilidades (Art. 804 fr. IV)', '07-ptu/', `${filas.length} ejercicio(s)`]);
-          hallado.ptu = filas.length;
-        }
-      } catch(e) { errores.push('PTU: ' + e.message); }
-    }
-
-    // 8. Prestaciones anuales (Art. 804 fr. IV)
-    if (sel('prestaciones')) {
-      paso('Reuniendo vacaciones, prima y aguinaldo…');
-      try {
-        const [{ data: vac }, { data: rec }] = await Promise.all([
-          sb.from('vacaciones')
-            .select('tipo, fecha_inicio, fecha_fin, días, estado, prima_vacacional, notas')
-            .eq('trabajador_id', _KIT.trabajadorId).order('fecha_inicio'),
-          sb.from('recibos_nomina')
-            .select('folio, fecha_pago, aguinaldo_prop, prima_vacacional, periodos_nomina(nombre, fecha_fin)')
-            .eq('trabajador_id', _KIT.trabajadorId).order('created_at'),
-        ]);
-        const pagos = (rec || []).filter(r => (r.aguinaldo_prop || 0) > 0 || (r.prima_vacacional || 0) > 0);
-        let n = 0;
-        if (vac?.length) {
-          _kitExcel(zip, '08-prestaciones-anuales/vacaciones.xlsx', 'Vacaciones', vac.map(v => ({
-            'Tipo': v.tipo || '', 'Del': v.fecha_inicio || '', 'Al': v.fecha_fin || '',
-            'Días': v.dias ?? '', 'Estado': v.estado || '',
-            'Prima vacacional': v.prima_vacacional ?? '', 'Notas': v.notas || '',
-          })));
-          n += vac.length;
-        }
-        if (pagos.length) {
-          _kitExcel(zip, '08-prestaciones-anuales/aguinaldo-y-prima.xlsx', 'Aguinaldo y prima', pagos.map(r => ({
-            'Período': r.periodos_nomina?.nombre || '', 'Fecha de pago': r.fecha_pago || r.periodos_nomina?.fecha_fin || '',
-            'Folio': r.folio || '', 'Aguinaldo': r.aguinaldo_prop ?? '', 'Prima vacacional': r.prima_vacacional ?? '',
-          })));
-          n += pagos.length;
-        }
-        if (n) {
-          indice.push(['Vacaciones, prima y aguinaldo (Art. 804 fr. IV)', '08-prestaciones-anuales/', `${n} registro(s)`]);
-          hallado.prestaciones = n;
-        }
-      } catch(e) { errores.push('Prestaciones anuales: ' + e.message); }
-    }
-
-    // 9. Movimientos IMSS (Art. 804 fr. IV: "pagos, aportaciones y cuotas de
-    //    seguridad social")
-    if (sel('imss')) {
-      paso('Reuniendo los movimientos del IMSS…');
-      try {
-        const { data: mov } = await sb.from('movimientos_imss')
-          .select('tipo, fecha_movimiento, sbc_anterior, sbc_nuevo, causa_baja, estatus, exportado_at')
-          .eq('trabajador_id', _KIT.trabajadorId).order('fecha_movimiento');
-        if (mov?.length) {
-          _kitExcel(zip, '09-imss/movimientos-afiliatorios.xlsx', 'IMSS', mov.map(m => ({
-            'Tipo': m.tipo || '', 'Fecha del movimiento': m.fecha_movimiento || '',
-            'SBC anterior': m.sbc_anterior ?? '', 'SBC nuevo': m.sbc_nuevo ?? '',
-            'Causa de baja': m.causa_baja || '', 'Estatus': m.estatus || '',
-            'Exportado': m.exportado_at || '',
-          })));
-          indice.push(['Movimientos ante el IMSS (Art. 804 fr. IV)', '09-imss/', `${mov.length} movimiento(s)`]);
-          hallado.imss = mov.length;
-        }
-      } catch(e) { errores.push('IMSS: ' + e.message); }
-    }
-
-    // 10. Capacitación (Art. 153-V LFT, exigible por la fr. V del 804)
-    if (sel('capacitacion')) {
-      paso('Reuniendo las constancias de capacitación…');
-      try {
-        const { data: cursos } = await sb.from('capacitaciones').select('*')
-          .eq('trabajador_id', _KIT.trabajadorId).order('fecha_inicio');
-        if (cursos?.length) {
-          _kitExcel(zip, '10-capacitación/cursos.xlsx', 'Capacitación', cursos.map(c => ({
-            'Curso': c.nombre_curso || '', 'Tipo': c.tipo || '', 'Área temática': c.area_tematica || '',
-            'Horas': c.horas ?? '', 'Inicio': c.fecha_inicio || '', 'Fin': c.fecha_fin || '',
-            'Instructor': c.instructor_nombre || '', 'Registro STPS': c.instructor_registro_stps || '',
-            'Aprobado': c.aprobado ? 'Sí' : 'No',
-          })));
-          for (const c of cursos.filter(x => x.aprobado)) {
-            try {
-              const nom = (c.nombre_curso || c.id).replace(/[^\w\s-]/g,'').replace(/\s+/g,'-').toLowerCase().slice(0, 60);
-              zip.file(`10-capacitación/constancia-${nom}.pdf`,
-                generateConstanciaDC3(empresa, t, c, sucursal, { asBlob: true }));
-            } catch(e) { errores.push(`Constancia "${c.nombre_curso}": ${e.message}`); }
-          }
-          indice.push(['Constancias de capacitación (Art. 153-V LFT)', '10-capacitación/', `${cursos.length} curso(s)`]);
-          hallado.capacitacion = cursos.length;
-        }
-      } catch(e) { errores.push('Capacitación: ' + e.message); }
-    }
-
-    // 11. Políticas y acuses de entrega
-    if (sel('acuses')) {
-      paso('Reuniendo los acuses de políticas…');
-      try {
-        const { data: ac } = await sb.from('acuses_documentos')
-          .select('documento, versión, fecha_entrega, medio, observaciones')
-          .eq('trabajador_id', _KIT.trabajadorId).order('fecha_entrega');
-        if (ac?.length) {
-          _kitExcel(zip, '11-politicas-y-acuses/acuses.xlsx', 'Acuses', ac.map(a => ({
-            'Documento': _KIT_ETIQUETA_DOC[a.documento] || a.documento,
-            'Versión': a.version || '', 'Fecha de entrega': a.fecha_entrega || '',
-            'Medio': a.medio || '', 'Observaciones': a.observaciones || '',
-          })));
-          indice.push(['Políticas y acuses de entrega', '11-politicas-y-acuses/', `${ac.length} acuse(s)`]);
-          hallado.acuses = ac.length;
-          hallado.acusesPorDoc = ac.map(a => a.documento);
-        }
-      } catch(e) { errores.push('Acuses: ' + e.message); }
+        await seccion.recolectar(k);
+      } catch(e) { errores.push(seccion.etiqueta + ': ' + e.message); }
     }
 
     // Índice de contenido con el diagnóstico del Art. 804
